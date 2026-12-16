@@ -3,14 +3,31 @@ package com.ridermesh.lab.transport
 import android.content.Context
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
+import com.ridermesh.lab.protocol.ProbePacket
+import java.util.concurrent.Executor
+import java.util.concurrent.atomic.AtomicInteger
 import com.google.android.gms.common.api.ApiException
 import com.google.android.gms.nearby.Nearby
 import com.google.android.gms.nearby.connection.*
 import com.google.android.gms.tasks.Task
 
-class NearbyLabTransport(context: Context, private val events: LabTransport.Events, private val pointToPoint: Boolean = false) : LabTransport {
+class NearbyLabTransport(
+    context: Context,
+    private val events: LabTransport.Events,
+    private val pointToPoint: Boolean,
+    engineLooper: Looper
+) : LabTransport {
     private val client = Nearby.getConnectionsClient(context)
-    private val handler = Handler(Looper.getMainLooper())
+    // Separate control timers from callback messages, but both share the engine looper.
+    private val handler = Handler(engineLooper)
+    private val callbacks = Handler(engineLooper)
+    private val callbackExecutor = Executor { task -> callbacks.post(task) }
+    private val queuedPayloads = AtomicInteger()
+    private val callbackDrops = AtomicInteger()
+    private fun dispatch(block: () -> Unit) {
+        callbacks.post { if (!closed) block() }
+    }
     private var closed = false
     private var peer: String? = null
     private var approved = false
@@ -18,7 +35,7 @@ class NearbyLabTransport(context: Context, private val events: LabTransport.Even
     private var attemptGeneration = 0L
     private var inFlight = mutableSetOf<Long>()
     private var peakInFlight = 0
-    override fun queueSummary(): String = "SDK in-flight=" + inFlight.size + "; peak=" + peakInFlight + "; capacity=80"
+    override fun queueSummary(): String = "SDK in-flight=" + inFlight.size + "; peak=" + peakInFlight + "; capacity=80; inbound callback queue=" + queuedPayloads.get() + "; inbound callback drops=" + callbackDrops.get()
     private val strategy get() = if (pointToPoint) Strategy.P2P_POINT_TO_POINT else Strategy.P2P_CLUSTER
 
     private fun code(error: Throwable): Int? = (error as? ApiException)?.statusCode
@@ -30,49 +47,83 @@ class NearbyLabTransport(context: Context, private val events: LabTransport.Even
 
     private val lifecycle = object : ConnectionLifecycleCallback() {
         override fun onConnectionInitiated(endpointId: String, info: ConnectionInfo) {
-            if (closed || (peer != null && peer != endpointId)) {
-                runCatching { client.rejectConnection(endpointId) }; return
+            val name = info.endpointName
+            val digits = info.authenticationDigits
+            dispatch {
+                if ((peer != null && peer != endpointId) || linked || approved) {
+                    runCatching { client.rejectConnection(endpointId) }; return@dispatch
+                }
+                peer = endpointId
+                attemptGeneration++
+                handler.removeCallbacksAndMessages(null)
+                events.verification(endpointId, name, digits)
             }
-            peer = endpointId
-            attemptGeneration++
-            handler.removeCallbacksAndMessages(null)
-            events.verification(endpointId, info.endpointName, info.authenticationDigits)
         }
         override fun onConnectionResult(endpointId: String, result: ConnectionResolution) {
-            if (closed || peer != endpointId) return
-            if (result.status.isSuccess && approved) {
-                linked = true
-                events.connected(endpointId)
-            } else {
-                if (result.status.isSuccess) runCatching { client.disconnectFromEndpoint(endpointId) }
-                peer = null; approved = false; linked = false; inFlight.clear()
-                val n = result.status.statusCode
-                events.disconnected(endpointId, "Connection result: $n (${ConnectionsStatusCodes.getStatusCodeString(n)}). ${StartRecovery.guidance(n)}")
+            val success = result.status.isSuccess
+            val status = result.status.statusCode
+            dispatch {
+                if (peer != endpointId) return@dispatch
+                if (success && approved) {
+                    linked = true
+                    events.connected(endpointId)
+                } else {
+                    if (success) runCatching { client.disconnectFromEndpoint(endpointId) }
+                    peer = null; approved = false; linked = false; inFlight.clear()
+                    events.disconnected(endpointId, "Connection result: " + status + " (" +
+                        ConnectionsStatusCodes.getStatusCodeString(status) + "). " + StartRecovery.guidance(status))
+                }
             }
         }
         override fun onDisconnected(endpointId: String) {
-            if (!closed && peer == endpointId) {
-                peer = null; approved = false; linked = false; inFlight.clear()
-                events.disconnected(endpointId, "Nearby link disconnected. Reset both phones and rediscover.")
+            dispatch {
+                if (peer == endpointId) {
+                    peer = null; approved = false; linked = false; inFlight.clear()
+                    events.disconnected(endpointId, "Nearby link disconnected. Restart discovery and verify again.")
+                }
             }
         }
     }
     private val discovery = object : EndpointDiscoveryCallback() {
         override fun onEndpointFound(endpointId: String, info: DiscoveredEndpointInfo) {
-            if (!closed && peer == null && info.serviceId == SERVICE_ID) events.found(endpointId, info.endpointName)
+            val name = info.endpointName
+            val serviceId = info.serviceId
+            dispatch {
+                if (peer == null && serviceId == SERVICE_ID) events.found(endpointId, name)
+            }
         }
-        override fun onEndpointLost(endpointId: String) { if (!closed) events.lost(endpointId) }
+        override fun onEndpointLost(endpointId: String) { dispatch { events.lost(endpointId) } }
     }
     private val payloads = object : PayloadCallback() {
         override fun onPayloadReceived(endpointId: String, payload: Payload) {
-            if (closed || !linked || !approved || peer != endpointId) return
-            if (payload.type == Payload.Type.BYTES) payload.asBytes()?.let { events.received(endpointId, it) }
-            else runCatching { client.cancelPayload(payload.id) }
+            // The SDK owns its callback thread. Capture arrival time and copy only
+            // the bounded probe bytes; no decode, echo, or UI update on that thread.
+            val arrival = SystemClock.elapsedRealtimeNanos()
+            if (payload.type != Payload.Type.BYTES) {
+                val id = payload.id
+                dispatch { if (linked && approved && peer == endpointId) runCatching { client.cancelPayload(id) } }
+                return
+            }
+            if (queuedPayloads.incrementAndGet() > 256) {
+                queuedPayloads.decrementAndGet(); callbackDrops.incrementAndGet(); return
+            }
+            val bytes = payload.asBytes()
+            val data = if (bytes != null && bytes.size == ProbePacket.SIZE) bytes.copyOf() else ByteArray(0)
+            val posted = callbacks.post {
+                try {
+                    if (!closed && linked && approved && peer == endpointId) events.received(endpointId, data, arrival)
+                } finally { queuedPayloads.decrementAndGet() }
+            }
+            if (!posted) queuedPayloads.decrementAndGet()
         }
         override fun onPayloadTransferUpdate(endpointId: String, update: PayloadTransferUpdate) {
-            if (closed || update.status == PayloadTransferUpdate.Status.IN_PROGRESS) return
-            if (inFlight.remove(update.payloadId) && update.status != PayloadTransferUpdate.Status.SUCCESS) {
-                events.sendFailure("SDK payload transfer failed (${update.status})")
+            val status = update.status
+            val id = update.payloadId
+            if (status == PayloadTransferUpdate.Status.IN_PROGRESS) return
+            dispatch {
+                if (peer == endpointId && inFlight.remove(id) && status != PayloadTransferUpdate.Status.SUCCESS) {
+                    events.sendFailure("SDK payload transfer failed (" + status + ")")
+                }
             }
         }
     }
@@ -118,14 +169,14 @@ class NearbyLabTransport(context: Context, private val events: LabTransport.Even
                 client.startDiscovery(SERVICE_ID, discovery,
                     DiscoveryOptions.Builder().setStrategy(strategy).setLowPower(lowPower).build())
             }
-            task.addOnSuccessListener {
+            task.addOnSuccessListener(callbackExecutor) {
                 if (current()) {
                     attemptGeneration++
                     handler.removeCallbacksAndMessages(null)
                     val text = if (mode == "Advertising") "Advertising; waiting for another phone" else "Searching for nearby RiderMesh phones"
                     events.status("$text ($label)")
                 }
-            }.addOnFailureListener { fail(code(it), message(it)) }
+            }.addOnFailureListener(callbackExecutor) { fail(code(it), message(it)) }
             handler.postDelayed({ if (current()) fail(null, "SDK startup did not respond within 20 seconds", timedOut = true) }, 20_000)
         } catch (e: Exception) { fail(code(e), message(e)) }
     }
@@ -137,7 +188,7 @@ class NearbyLabTransport(context: Context, private val events: LabTransport.Even
         runCatching { client.stopDiscovery() }
         try {
             client.requestConnection(name, endpoint, lifecycle)
-                .addOnFailureListener { if (!closed) events.error(describe("Connection request", it)) }
+                .addOnFailureListener(callbackExecutor) { if (!closed) events.error(describe("Connection request", it)) }
         } catch (e: Exception) { if (!closed) events.error(describe("Connection request", e)) }
     }
 
@@ -147,10 +198,10 @@ class NearbyLabTransport(context: Context, private val events: LabTransport.Even
             if (approved) {
                 this.approved = true
                 client.acceptConnection(endpoint, payloads)
-                    .addOnFailureListener { if (!closed) events.error(describe("Pairing", it)) }
+                    .addOnFailureListener(callbackExecutor) { if (!closed) events.error(describe("Pairing", it)) }
             } else {
                 client.rejectConnection(endpoint)
-                    .addOnFailureListener { if (!closed) events.error(describe("Rejection", it)) }
+                    .addOnFailureListener(callbackExecutor) { if (!closed) events.error(describe("Rejection", it)) }
             }
         } catch (e: Exception) { if (!closed) events.error(describe("Pairing", e)) }
     }
@@ -169,7 +220,7 @@ class NearbyLabTransport(context: Context, private val events: LabTransport.Even
             inFlight.add(payload.id)
             peakInFlight = maxOf(peakInFlight, inFlight.size)
             try {
-                client.sendPayload(endpoint, payload).addOnFailureListener {
+                client.sendPayload(endpoint, payload).addOnFailureListener(callbackExecutor) {
                     if (!closed && inFlight.remove(payload.id)) events.sendFailure(describe("Send", it))
                 }
                 true

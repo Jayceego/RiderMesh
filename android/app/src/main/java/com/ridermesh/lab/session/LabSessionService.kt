@@ -16,7 +16,7 @@ import android.os.PowerManager
 import com.ridermesh.lab.MainActivity
 import com.ridermesh.lab.ui.LabModel
 
-/** Session/SDK state lives on the main looper and survives Activity recreation. */
+/** Session engine survives Activity recreation; its protocol state is confined to a worker. */
 object LabSession {
     private var instance: LabModel? = null
     fun model(app: Application): LabModel {

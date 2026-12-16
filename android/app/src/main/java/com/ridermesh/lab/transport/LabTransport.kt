@@ -20,7 +20,8 @@ interface LabTransport {
         fun verification(endpoint: String, name: String, code: String)
         fun connected(endpoint: String)
         fun disconnected(endpoint: String, reason: String)
-        fun received(endpoint: String, data: ByteArray)
+        /** Timestamp captured at SDK callback entry, before handing off to the engine. */
+        fun received(endpoint: String, data: ByteArray, arrivalNanos: Long)
         fun sendFailure(message: String)
     }
 }

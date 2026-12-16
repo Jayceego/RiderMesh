@@ -27,7 +27,7 @@ fun LabScreen(m: LabModel, startRole: (String) -> Unit, refresh: () -> Unit, ope
             Column(Modifier.fillMaxSize().systemBarsPadding().verticalScroll(rememberScrollState()).padding(20.dp),
                 verticalArrangement = Arrangement.spacedBy(16.dp)) {
                 Text("RiderMesh", fontSize = 32.sp, fontWeight = FontWeight.Bold, color = Mint)
-                Text("CONNECTIVITY LAB  /  v0.0.3", fontSize = 12.sp, color = Color.LightGray)
+                Text("CONNECTIVITY LAB  /  v0.0.4", fontSize = 12.sp, color = Color.LightGray)
                 Card(Modifier.fillMaxWidth()) {
                     Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(m.state, fontWeight = FontWeight.SemiBold, fontSize = 19.sp)
@@ -79,8 +79,8 @@ fun LabScreen(m: LabModel, startRole: (String) -> Unit, refresh: () -> Unit, ope
                             Text("Verify ${q.name}", fontWeight = FontWeight.Bold)
                             Text(q.code, fontSize = 36.sp, fontFamily = FontFamily.Monospace, color = Mint)
                             Text("Compare this exact code on both phones. Confirm only if it matches and you recognize the other rider.")
-                            Button(onClick = { m.verify(true) }, modifier = Modifier.fillMaxWidth()) { Text("Codes match") }
-                            OutlinedButton(onClick = { m.verify(false) }, modifier = Modifier.fillMaxWidth()) { Text("Reject") }
+                            Button(onClick = { m.verify(q, true) }, modifier = Modifier.fillMaxWidth()) { Text("Codes match") }
+                            OutlinedButton(onClick = { m.verify(q, false) }, modifier = Modifier.fillMaxWidth()) { Text("Reject") }
                         }
                     }
                 }
@@ -94,7 +94,7 @@ fun LabScreen(m: LabModel, startRole: (String) -> Unit, refresh: () -> Unit, ope
                 m.connectedPeer?.let { Text("Verified link: ${it.name}", color = Mint) }
                 HorizontalDivider()
                 Text("Packet diagnostics", style = MaterialTheme.typography.titleLarge)
-                Text("80-byte packets before SDK overhead. Choose the same rate for comparisons.")
+                Text("Dedicated timing and packet worker. 80-byte probes; choose the same rate for comparisons.")
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     listOf(10, 25, 50).forEach { rate ->
                         FilterChip(selected = m.rate == rate, onClick = { m.changeRate(rate) }, enabled = !m.running,
@@ -116,7 +116,9 @@ fun LabScreen(m: LabModel, startRole: (String) -> Unit, refresh: () -> Unit, ope
                 val summary = listOf("RTT p50" to "${number(s.p50)} ms", "RTT p95" to "${number(s.p95)} ms",
                     "Echoed / submitted" to "${s.echoed} / ${s.submitted}", "Timed out / skipped" to "${s.missed} / ${s.skipped}",
                     "RTT ≤100 ms" to "${s.within100}", "Pending" to "${s.pending}",
-                    "Max timer gap" to "${number(s.maxGapMs)} ms", "Elapsed" to "${number(s.elapsed)} s")
+                    "Scheduler missed" to s.schedulerMissed.toString(),
+                    "SDK callback queue max" to (number(s.maxCallbackQueueMs) + " ms"),
+                    "Max worker gap" to "${number(s.maxGapMs)} ms", "Elapsed" to "${number(s.elapsed)} s")
                 summary.chunked(2).forEach { row ->
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         row.forEach { (label, value) ->

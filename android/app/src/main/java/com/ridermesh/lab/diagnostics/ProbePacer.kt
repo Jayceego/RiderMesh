@@ -1,50 +1,39 @@
 package com.ridermesh.lab.diagnostics
 
 import android.os.Handler
-import android.os.HandlerThread
+import android.os.Looper
 import android.os.SystemClock
-import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * Deadline-based clock on a dedicated thread. SDK callbacks/state stay on the main looper.
- * At most one tick is queued to main: never burst-send stale intervals after suspension.
+ * Schedules on the same dedicated worker as the probe and transport.
+ * Deadlines are elapsed-realtime nanos. Handler delays are rounded up to
+ * milliseconds and recomputed after each callback; the deadline belongs to
+ * ProbeTimeline alone. No main-thread hops or fixed-rate catch-up bursts.
  */
-class ProbePacer(private val main: Handler) {
-    private var cancel: (() -> Unit)? = null
+class ProbePacer(private val worker: Handler) {
+    private var task: Runnable? = null
 
-    fun start(rate: Int, tick: () -> Unit) {
+    fun start(next: (Long) -> Long?, tick: () -> Unit) {
+        check(Looper.myLooper() == worker.looper)
         stop()
-        require(rate in listOf(10, 25, 50))
-        val interval = 1000L / rate
-        val alive = AtomicBoolean(true)
-        val pending = AtomicBoolean(false)
-        val thread = HandlerThread("RiderMesh-Pacer").apply { start() }
-        val worker = Handler(thread.looper)
-        val origin = SystemClock.uptimeMillis()
         val job = object : Runnable {
             override fun run() {
-                if (!alive.get()) return
-                if (pending.compareAndSet(false, true)) {
-                    main.post {
-                        try { if (alive.get()) tick() }
-                        finally { pending.set(false) }
-                    }
-                }
-                val now = SystemClock.uptimeMillis()
-                val next = origin + ((now - origin) / interval + 1) * interval
-                if (alive.get()) worker.postAtTime(this, next)
+                if (task !== this) return
+                tick()
+                if (task !== this) return
+                val now = SystemClock.elapsedRealtimeNanos()
+                val due = next(now) ?: run { stop(); return }
+                val remaining = (due - now).coerceAtLeast(0L)
+                val delayMs = (remaining + 999_999L) / 1_000_000L
+                worker.postDelayed(this, delayMs)
             }
         }
-        cancel = {
-            alive.set(false)
-            worker.removeCallbacksAndMessages(null)
-            thread.quitSafely()
-        }
+        task = job
         worker.post(job)
     }
 
     fun stop() {
-        cancel?.invoke()
-        cancel = null
+        task?.let { worker.removeCallbacks(it) }
+        task = null
     }
 }

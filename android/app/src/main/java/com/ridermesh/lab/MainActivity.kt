@@ -171,11 +171,14 @@ class MainActivity : ComponentActivity() {
                 openSettings = ::openSettings,
                 share = {
                     refreshReadiness()
-                    model.saveReport()
-                    val intent = Intent(Intent.ACTION_SEND).apply {
-                        type = "text/plain"; putExtra(Intent.EXTRA_TEXT, model.report())
+                    model.requestReport { text ->
+                        if (!isFinishing && !isDestroyed) {
+                            val intent = Intent(Intent.ACTION_SEND).apply {
+                                type = "text/plain"; putExtra(Intent.EXTRA_TEXT, text)
+                            }
+                            startActivity(Intent.createChooser(intent, "Share diagnostic report"))
+                        }
                     }
-                    startActivity(Intent.createChooser(intent, "Share diagnostic report"))
                 }
             )
         }
