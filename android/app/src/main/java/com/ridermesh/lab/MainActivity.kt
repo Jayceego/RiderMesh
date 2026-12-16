@@ -13,13 +13,13 @@ import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.activity.viewModels
 import com.google.android.gms.common.GoogleApiAvailability
-import com.ridermesh.lab.ui.LabModel
+import com.ridermesh.lab.session.LabSession
+import com.ridermesh.lab.session.LabSessionService
 import com.ridermesh.lab.ui.LabScreen
 
 class MainActivity : ComponentActivity() {
-    private val model by viewModels<LabModel>()
+    private val model by lazy { LabSession.model(application) }
     private var pendingRole: String? = null
 
     private val permissions = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
@@ -30,6 +30,12 @@ class MainActivity : ComponentActivity() {
         if (denied.isNotEmpty()) {
             model.error("Nearby permission denied: ${denied.joinToString { it.substringAfterLast('.') }}. Open App permissions and allow Nearby devices; on older Android also allow Location.")
         } else if (role != null) startRole(role, askPermissions = false)
+    }
+
+    // Optional notification permission is not a prerequisite for foreground service startup.
+    private val notifications = registerForActivityResult(ActivityResultContracts.RequestPermission()) {
+        model.note("Notification permission: " + if (it) "granted" else "not granted")
+        model.saveReport()
     }
 
     private fun runtimePermissions(): List<String> = buildList {
@@ -48,6 +54,9 @@ class MainActivity : ComponentActivity() {
         add(Manifest.permission.ACCESS_NETWORK_STATE)
         add(Manifest.permission.ACCESS_WIFI_STATE)
         add(Manifest.permission.CHANGE_WIFI_STATE)
+        add(Manifest.permission.FOREGROUND_SERVICE)
+        add(Manifest.permission.WAKE_LOCK)
+        if (Build.VERSION.SDK_INT >= 34) add(Manifest.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE)
         if (Build.VERSION.SDK_INT <= 30) {
             add(Manifest.permission.BLUETOOTH)
             add(Manifest.permission.BLUETOOTH_ADMIN)
@@ -99,7 +108,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun startRole(role: String, askPermissions: Boolean = true) {
-        if (model.role != "Idle" || pendingRole != null) return
+        if (!model.canStart || pendingRole != null) return
         val readiness = refreshReadiness()
         if (readiness.playStatus != 0) {
             model.error("Google Play services unavailable. Open Play Store and update it, then retry.")
@@ -124,7 +133,11 @@ class MainActivity : ComponentActivity() {
             return
         }
         model.note("Radio preflight passed for $role")
-        model.startRole(role)
+        try {
+            startForegroundService(Intent(this, LabSessionService::class.java).putExtra(LabSessionService.EXTRA_ROLE, role))
+        } catch (e: Exception) {
+            model.error("Could not start foreground service: " + e.message)
+        }
     }
 
     private fun openSettings(which: String) {
@@ -132,6 +145,14 @@ class MainActivity : ComponentActivity() {
             "Bluetooth" -> Intent(Settings.ACTION_BLUETOOTH_SETTINGS)
             "Wi-Fi" -> Intent(Settings.ACTION_WIFI_SETTINGS)
             "Location" -> Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS)
+            "Battery" -> Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
+            "Notifications" -> {
+                if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+                    notifications.launch(Manifest.permission.POST_NOTIFICATIONS)
+                    return
+                }
+                Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, packageName)
+            }
             else -> Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName"))
         }
         runCatching { startActivity(intent) }.onFailure {
@@ -150,6 +171,7 @@ class MainActivity : ComponentActivity() {
                 openSettings = ::openSettings,
                 share = {
                     refreshReadiness()
+                    model.saveReport()
                     val intent = Intent(Intent.ACTION_SEND).apply {
                         type = "text/plain"; putExtra(Intent.EXTRA_TEXT, model.report())
                     }
@@ -167,6 +189,7 @@ class MainActivity : ComponentActivity() {
         super.onResume()
         refreshReadiness()
         model.note("Activity resumed")
+        model.saveReport()
     }
-    override fun onPause() { model.note("Activity paused / possibly screen locked"); super.onPause() }
+    override fun onPause() { model.note("Activity paused / possibly screen locked"); model.saveReport(); super.onPause() }
 }

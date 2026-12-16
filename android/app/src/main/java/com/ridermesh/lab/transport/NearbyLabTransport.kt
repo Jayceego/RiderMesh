@@ -8,7 +8,7 @@ import com.google.android.gms.nearby.Nearby
 import com.google.android.gms.nearby.connection.*
 import com.google.android.gms.tasks.Task
 
-class NearbyLabTransport(context: Context, private val events: LabTransport.Events) : LabTransport {
+class NearbyLabTransport(context: Context, private val events: LabTransport.Events, private val pointToPoint: Boolean = false) : LabTransport {
     private val client = Nearby.getConnectionsClient(context)
     private val handler = Handler(Looper.getMainLooper())
     private var closed = false
@@ -17,6 +17,9 @@ class NearbyLabTransport(context: Context, private val events: LabTransport.Even
     private var linked = false
     private var attemptGeneration = 0L
     private var inFlight = mutableSetOf<Long>()
+    private var peakInFlight = 0
+    override fun queueSummary(): String = "SDK in-flight=" + inFlight.size + "; peak=" + peakInFlight + "; capacity=80"
+    private val strategy get() = if (pointToPoint) Strategy.P2P_POINT_TO_POINT else Strategy.P2P_CLUSTER
 
     private fun code(error: Throwable): Int? = (error as? ApiException)?.statusCode
     private fun message(error: Throwable): String = error.message ?: error.javaClass.simpleName
@@ -110,10 +113,10 @@ class NearbyLabTransport(context: Context, private val events: LabTransport.Even
         try {
             val task: Task<Void> = if (mode == "Advertising") {
                 client.startAdvertising(name, SERVICE_ID, lifecycle,
-                    AdvertisingOptions.Builder().setStrategy(Strategy.P2P_CLUSTER).setLowPower(lowPower).build())
+                    AdvertisingOptions.Builder().setStrategy(strategy).setLowPower(lowPower).build())
             } else {
                 client.startDiscovery(SERVICE_ID, discovery,
-                    DiscoveryOptions.Builder().setStrategy(Strategy.P2P_CLUSTER).setLowPower(lowPower).build())
+                    DiscoveryOptions.Builder().setStrategy(strategy).setLowPower(lowPower).build())
             }
             task.addOnSuccessListener {
                 if (current()) {
@@ -164,6 +167,7 @@ class NearbyLabTransport(context: Context, private val events: LabTransport.Even
         return try {
             val payload = Payload.fromBytes(data)
             inFlight.add(payload.id)
+            peakInFlight = maxOf(peakInFlight, inFlight.size)
             try {
                 client.sendPayload(endpoint, payload).addOnFailureListener {
                     if (!closed && inFlight.remove(payload.id)) events.sendFailure(describe("Send", it))

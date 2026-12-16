@@ -27,12 +27,15 @@ fun LabScreen(m: LabModel, startRole: (String) -> Unit, refresh: () -> Unit, ope
             Column(Modifier.fillMaxSize().systemBarsPadding().verticalScroll(rememberScrollState()).padding(20.dp),
                 verticalArrangement = Arrangement.spacedBy(16.dp)) {
                 Text("RiderMesh", fontSize = 32.sp, fontWeight = FontWeight.Bold, color = Mint)
-                Text("CONNECTIVITY LAB  /  v0.0.2", fontSize = 12.sp, color = Color.LightGray)
+                Text("CONNECTIVITY LAB  /  v0.0.3", fontSize = 12.sp, color = Color.LightGray)
                 Card(Modifier.fillMaxWidth()) {
                     Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(m.state, fontWeight = FontWeight.SemiBold, fontSize = 19.sp)
-                        Text("Nearby Connections · Cluster · Two-device lab")
+                        Text("Nearby Connections · " + m.strategyLabel + " · Two-device lab")
                         Text("Wi-Fi Aware: ${m.awareStatus}", fontSize = 12.sp)
+                        Text("Foreground service: " + if (m.foregroundActive) "active" else "idle")
+                        Text("Session limit: 20 minutes · disconnect to stop", fontSize = 12.sp)
+                        Text(m.powerSummary, fontSize = 12.sp)
                         Text("Use only while stationary. Voice is not enabled in this build.", fontSize = 12.sp)
                     }
                 }
@@ -51,14 +54,23 @@ fun LabScreen(m: LabModel, startRole: (String) -> Unit, refresh: () -> Unit, ope
                             OutlinedButton(onClick = { openSettings("App") }, modifier = Modifier.weight(1f)) { Text("App permissions") }
                             OutlinedButton(onClick = { openSettings("Location") }, modifier = Modifier.weight(1f)) { Text("Location") }
                         }
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedButton(onClick = { openSettings("Battery") }, modifier = Modifier.weight(1f)) { Text("Battery") }
+                            OutlinedButton(onClick = { openSettings("Notifications") }, modifier = Modifier.weight(1f)) { Text("Notifications") }
+                        }
                         OutlinedButton(onClick = refresh, modifier = Modifier.fillMaxWidth()) { Text("Check radios again") }
                     }
                 }
+                Text("Connection strategy (same on both phones)")
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilterChip(selected = !m.pointToPoint, onClick = { m.changeStrategy(false) }, enabled = m.canStart, label = { Text("Cluster") })
+                    FilterChip(selected = m.pointToPoint, onClick = { m.changeStrategy(true) }, enabled = m.canStart, label = { Text("Point-to-point") })
+                }
                 OutlinedTextField(value = m.deviceName, onValueChange = m::setName, label = { Text("Device label") },
-                    singleLine = true, enabled = m.role == "Idle", modifier = Modifier.fillMaxWidth())
+                    singleLine = true, enabled = m.canStart, modifier = Modifier.fillMaxWidth())
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Button(onClick = { startRole("Advertise") }, enabled = m.role == "Idle", modifier = Modifier.weight(1f)) { Text("Advertise") }
-                    Button(onClick = { startRole("Discover") }, enabled = m.role == "Idle", modifier = Modifier.weight(1f)) { Text("Discover") }
+                    Button(onClick = { startRole("Advertise") }, enabled = m.canStart, modifier = Modifier.weight(1f)) { Text("Advertise") }
+                    Button(onClick = { startRole("Discover") }, enabled = m.canStart, modifier = Modifier.weight(1f)) { Text("Discover") }
                 }
                 if (m.role != "Idle") OutlinedButton(onClick = { m.reset() }, modifier = Modifier.fillMaxWidth()) { Text("Disconnect / reset") }
                 m.verification?.let { q ->
@@ -82,7 +94,13 @@ fun LabScreen(m: LabModel, startRole: (String) -> Unit, refresh: () -> Unit, ope
                 m.connectedPeer?.let { Text("Verified link: ${it.name}", color = Mint) }
                 HorizontalDivider()
                 Text("Packet diagnostics", style = MaterialTheme.typography.titleLarge)
-                Text("50 probes/sec target · 60-byte body · 80 bytes on wire before SDK overhead")
+                Text("80-byte packets before SDK overhead. Choose the same rate for comparisons.")
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf(10, 25, 50).forEach { rate ->
+                        FilterChip(selected = m.rate == rate, onClick = { m.changeRate(rate) }, enabled = !m.running,
+                            label = { Text("$rate/s") })
+                    }
+                }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     listOf(10, 60, 600).forEach { d ->
                         FilterChip(selected = m.duration == d, onClick = { m.changeDuration(d) }, enabled = !m.running,
@@ -90,7 +108,7 @@ fun LabScreen(m: LabModel, startRole: (String) -> Unit, refresh: () -> Unit, ope
                     }
                 }
                 Button(onClick = { if (m.running) m.stopProbe() else m.startProbe() },
-                    enabled = m.connectedPeer != null, modifier = Modifier.fillMaxWidth()) {
+                    enabled = m.connectedPeer != null && m.foregroundActive, modifier = Modifier.fillMaxWidth()) {
                     Text(if (m.running) "Stop probe" else "Start probe")
                 }
                 Text(m.runOutcome, fontSize = 13.sp)
@@ -113,7 +131,7 @@ fun LabScreen(m: LabModel, startRole: (String) -> Unit, refresh: () -> Unit, ope
                 }
                 Text("Received peer probes: ${m.incoming} · Echo drops: ${m.echoSkipped}\nSDK send errors: ${m.sendErrors} · Late/duplicate: ${s.late} · Malformed: ${m.malformed}\nScheduled ticks: ${s.ticks}",
                     fontSize = 12.sp)
-                Text("Metrics are round-trip tests, not one-way audio latency. Screen-lock continuity is experimental.", fontSize = 12.sp)
+                Text("Reports are saved privately on this phone. Metrics are round-trip, not one-way audio latency. Screen-lock continuity is experimental.", fontSize = 12.sp)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedButton(onClick = share, modifier = Modifier.weight(1f)) { Text("Share report") }
                     OutlinedButton(onClick = m::clearCounters, enabled = !m.running, modifier = Modifier.weight(1f)) { Text("Clear metrics") }

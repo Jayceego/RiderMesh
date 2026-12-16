@@ -45,4 +45,36 @@ class ProbeTest {
         assertEquals(1, s.skipped)
         assertEquals(0, s.echoed)
     }
+
+    @Test fun cadenceAvoidsBurstAfterLongGap() {
+        val r = ProbeRun(0, 10, 50)
+        r.tick(0L) { true }
+        r.tick(5_000_000L) { true } // duplicate within slot 0
+        r.tick(20_000_000L) { true }
+        r.tick(1_000_000_000L) { true } // 980ms gap: no catch-up burst
+        r.tick(1_001_000_000L) { true }
+        val s = r.snapshot(1_001_000_000L)
+        assertEquals(3, s.ticks)
+        assertEquals(3, s.submitted)
+        assertEquals(980.0, s.maxGapMs, 1e-9)
+    }
+    @Test fun selectableRatesAndDrain() {
+        for (rate in listOf(10, 25, 50)) {
+            val r = ProbeRun(0, 1, rate)
+            val period = 1_000_000_000L / rate
+            repeat(rate) { i ->
+                var packet: ProbePacket? = null
+                val now = i * period
+                r.tick(now) { packet = ProbePacket.decode(it); true }
+                r.receive(packet!!.copy(echo = true), now + 1_000_000L)
+            }
+            r.tick(1_000_000_000L) { fail("Sent after duration"); false }
+            r.tick(3_000_000_000L) { fail("Sent during drain"); false }
+            assertTrue(r.done(3_000_000_000L))
+            val s = r.snapshot(3_000_000_000L)
+            assertEquals(rate, s.submitted)
+            assertEquals(rate, s.echoed)
+            assertEquals(0, s.pending)
+        }
+    }
 }

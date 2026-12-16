@@ -9,6 +9,7 @@ interface LabTransport {
     fun disconnect(endpoint: String)
     /** Returns false if the bounded SDK send queue is full or closed. */
     fun send(endpoint: String, data: ByteArray): Boolean
+    fun queueSummary(): String = "Queue unavailable"
     fun close()
 
     interface Events {

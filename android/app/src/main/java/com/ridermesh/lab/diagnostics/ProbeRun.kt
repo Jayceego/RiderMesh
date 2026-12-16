@@ -11,7 +11,10 @@ data class Snapshot(
     val p50: Double? = null, val p95: Double? = null, val maxGapMs: Double = 0.0
 )
 
-class ProbeRun(private val started: Long, val durationSeconds: Int) {
+class ProbeRun(private val started: Long, val durationSeconds: Int, val rate: Int = 50) {
+    init { require(rate in listOf(10, 25, 50)); require(durationSeconds > 0) }
+    private val slotNanos = 1_000_000_000L / rate
+    private var lastSlot = -1L
     val runId = SecureRandom().nextLong()
     private val pending = linkedMapOf<Long, Long>()
     private val samples = mutableListOf<Double>()
@@ -29,6 +32,10 @@ class ProbeRun(private val started: Long, val durationSeconds: Int) {
         maxGap = maxOf(maxGap, (now - lastTick) / 1e6)
         lastTick = now
         if (now - started >= durationSeconds * 1_000_000_000L) return
+        // Do not count/send a second tick inside the same elapsed-time slot.
+        val slot = (now - started) / slotNanos
+        if (slot <= lastSlot) return
+        lastSlot = slot
         ticks++; seq++
         if (pending.size >= 64) { skipped++; return }
         if (send(ProbePacket(false, runId, seq).encode())) {
