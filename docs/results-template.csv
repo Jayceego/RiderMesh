@@ -1,0 +1,1 @@
+Run ID,Date/time,Phone A model/OS,Phone B model/OS,SDK revisions,Direction,Network condition,Distance m,Lock condition,Discovery seconds,Connect seconds,Planned duration seconds,Expected ticks,Actual ticks,Submitted,Echoed,Timed out,Skipped,Pending,RTT p50 ms,RTT p95 ms,RTT within 100 ms,Max scheduler gap ms,SDK send errors,Outcome,Notes

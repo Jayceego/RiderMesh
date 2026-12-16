@@ -1,0 +1,53 @@
+name: RiderMesh
+options:
+  bundleIdPrefix: com.ridermesh
+  deploymentTarget:
+    iOS: "16.0"
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    IPHONEOS_DEPLOYMENT_TARGET: "16.0"
+packages:
+  Nearby:
+    url: https://github.com/google/nearby
+    branch: main
+targets:
+  RiderMesh:
+    type: application
+    platform: iOS
+    sources:
+      - path: RiderMesh
+        excludes:
+          - Info.plist
+          - Hotspot.entitlements
+    dependencies:
+      - package: Nearby
+        product: NearbyConnections
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.ridermesh.lab
+        INFOPLIST_FILE: RiderMesh/Info.plist
+        GENERATE_INFOPLIST_FILE: NO
+        CODE_SIGN_STYLE: Automatic
+        TARGETED_DEVICE_FAMILY: 1
+        CURRENT_PROJECT_VERSION: 1
+        MARKETING_VERSION: 0.0.1
+  RiderMeshTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources: RiderMeshTests
+    dependencies:
+      - target: RiderMesh
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+        PRODUCT_BUNDLE_IDENTIFIER: com.ridermesh.lab.tests
+schemes:
+  RiderMesh:
+    build:
+      targets:
+        RiderMesh: all
+        RiderMeshTests: [test]
+    test:
+      targets:
+        - RiderMeshTests
