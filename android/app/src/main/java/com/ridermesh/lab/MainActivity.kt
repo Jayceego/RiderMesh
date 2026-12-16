@@ -32,6 +32,33 @@ class MainActivity : ComponentActivity() {
         } else if (role != null) startRole(role, askPermissions = false)
     }
 
+    private val microphone = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted) startVoice(askPermission = false)
+        else model.voiceError("Microphone permission denied. Allow it in App permissions and retry.")
+    }
+
+    private fun startVoice(askPermission: Boolean = true) {
+        if (!model.foregroundActive || model.connectedPeer == null || !model.pointToPoint ||
+            model.running || model.voiceBusy) return
+        if (Build.VERSION.SDK_INT < 29) {
+            model.voiceError("Voice requires Android 10 or later")
+            return
+        }
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            if (askPermission) microphone.launch(Manifest.permission.RECORD_AUDIO)
+            else model.voiceError("Microphone permission required")
+            return
+        }
+        // Android 14+: microphone foreground-service promotion must be requested
+        // from the visible Activity, never as a result of remote traffic.
+        try {
+            startForegroundService(Intent(this, LabSessionService::class.java)
+                .setAction(LabSessionService.ACTION_START_VOICE))
+        } catch (e: Exception) {
+            model.voiceError("Voice service could not start: ${e.message}")
+        }
+    }
+
     // Optional notification permission is not a prerequisite for foreground service startup.
     private val notifications = registerForActivityResult(ActivityResultContracts.RequestPermission()) {
         model.note("Notification permission: " + if (it) "granted" else "not granted")
@@ -167,6 +194,7 @@ class MainActivity : ComponentActivity() {
             LabScreen(
                 m = model,
                 startRole = { startRole(it) },
+                startVoice = { startVoice() },
                 refresh = { refreshReadiness() },
                 openSettings = ::openSettings,
                 share = {

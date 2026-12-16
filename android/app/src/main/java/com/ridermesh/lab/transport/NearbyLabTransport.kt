@@ -4,7 +4,7 @@ import android.content.Context
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
-import com.ridermesh.lab.protocol.ProbePacket
+import com.ridermesh.lab.protocol.VoicePacket
 import java.util.concurrent.Executor
 import java.util.concurrent.atomic.AtomicInteger
 import com.google.android.gms.common.api.ApiException
@@ -97,7 +97,7 @@ class NearbyLabTransport(
     private val payloads = object : PayloadCallback() {
         override fun onPayloadReceived(endpointId: String, payload: Payload) {
             // The SDK owns its callback thread. Capture arrival time and copy only
-            // the bounded probe bytes; no decode, echo, or UI update on that thread.
+            // bounded probe/voice bytes; no decode, echo, or UI update on that thread.
             val arrival = SystemClock.elapsedRealtimeNanos()
             if (payload.type != Payload.Type.BYTES) {
                 val id = payload.id
@@ -108,7 +108,7 @@ class NearbyLabTransport(
                 queuedPayloads.decrementAndGet(); callbackDrops.incrementAndGet(); return
             }
             val bytes = payload.asBytes()
-            val data = if (bytes != null && bytes.size == ProbePacket.SIZE) bytes.copyOf() else ByteArray(0)
+            val data = if (bytes != null && bytes.size in 1..VoicePacket.MAX_WIRE) bytes.copyOf() else ByteArray(0)
             val posted = callbacks.post {
                 try {
                     if (!closed && linked && approved && peer == endpointId) events.received(endpointId, data, arrival)
@@ -214,7 +214,8 @@ class NearbyLabTransport(
     override fun disconnect(endpoint: String) { runCatching { client.disconnectFromEndpoint(endpoint) } }
 
     override fun send(endpoint: String, data: ByteArray): Boolean {
-        if (closed || !linked || !approved || peer != endpoint || inFlight.size >= 80) return false
+        val limit = if (VoicePacket.hasMagic(data)) 8 else 80
+        if (closed || !linked || !approved || peer != endpoint || inFlight.size >= limit) return false
         return try {
             val payload = Payload.fromBytes(data)
             inFlight.add(payload.id)

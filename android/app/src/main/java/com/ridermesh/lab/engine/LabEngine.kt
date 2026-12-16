@@ -15,6 +15,10 @@ import com.ridermesh.lab.ui.Peer
 import com.ridermesh.lab.ui.Verification
 import com.ridermesh.lab.diagnostics.*
 import com.ridermesh.lab.protocol.ProbePacket
+import com.ridermesh.lab.protocol.VoicePacket
+import com.ridermesh.lab.audio.VoiceSession
+import com.ridermesh.lab.audio.VoiceSnapshot
+import java.util.concurrent.atomic.AtomicInteger
 import com.ridermesh.lab.transport.*
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -27,6 +31,22 @@ internal class LabEngine(
     private val onState: (LabUiState) -> Unit
 ) : LabTransport.Events {
     private var transport: LabTransport? = null
+    private var voice: VoiceSession? = null
+    private var voiceStats = VoiceSnapshot()
+    private var voiceRejected = 0
+    private var voiceArchive: String? = null
+    private val outboundVoiceQueue = AtomicInteger()
+    private val voiceRefresh = object : Runnable {
+        private var lastSave = 0L
+        override fun run() {
+            val active = voice ?: return
+            voiceStats = active.snapshot().copy(rejectedVoice = voiceRejected)
+            publish()
+            val t = now()
+            if (t - lastSave >= 5_000_000_000L) { lastSave = t; saveReport() }
+            handler.postDelayed(this, 1000L)
+        }
+    }
     private var run: ProbeRun? = null
     private var approvedId: String? = null
     private var requestedId: String? = null
@@ -91,7 +111,7 @@ internal class LabEngine(
             running = running, duration = duration, incoming = incoming,
             echoSkipped = echoSkipped, sendErrors = sendErrors, malformed = malformed,
             runOutcome = runOutcome, logLines = logLines, deviceName = deviceName,
-            awareStatus = awareStatus
+            awareStatus = awareStatus, voiceBusy = voice != null, voice = voiceStats
         ))
     }
 
@@ -114,12 +134,13 @@ internal class LabEngine(
     fun serviceStopped() {
         foregroundActive = false; wakeRequested = false
         if (role != "Idle") reset("Foreground session ended", stopService = false)
+        else stopVoice("Foreground session ended")
         note("Foreground session stopped; wake lock released")
         saveReport()
     }
     fun changeStrategy(value: Boolean) { if (canStart) pointToPoint = value }
-    fun changeRate(value: Int) { if (!running && value in listOf(10, 25, 50)) rate = value }
-    fun changeDuration(value: Int) { if (!running && value in listOf(10, 60, 600)) duration = value }
+    fun changeRate(value: Int) { if (!running && voice == null && value in listOf(10, 25, 50)) rate = value }
+    fun changeDuration(value: Int) { if (!running && voice == null && value in listOf(10, 60, 600)) duration = value }
     fun setName(value: String) { if (role == "Idle") deviceName = value.take(40) }
     fun startRole(value: String) {
         if (!foregroundActive) { error("Foreground service is not active"); return }
@@ -217,6 +238,12 @@ internal class LabEngine(
     override fun received(endpoint: String, data: ByteArray, arrivalNanos: Long) {
         if (connectedPeer?.id != endpoint || approvedId != endpoint) return
         val handled = now()
+        if (VoicePacket.hasMagic(data)) {
+            val packet = VoicePacket.decode(data)
+            if (packet == null) voiceRejected++
+            else voice?.receive(packet, arrivalNanos)
+            return
+        }
         run?.recordCallbackQueue(handled - arrivalNanos)
         val packet = ProbePacket.decode(data)
         if (packet == null) { malformed++; return }
@@ -259,8 +286,85 @@ internal class LabEngine(
             saveReport()
         }
     }
+    fun voiceError(message: String) {
+        if (voice == null) voiceStats = voiceStats.copy(status = message)
+        note(message)
+        saveReport()
+    }
+
+    fun startVoice() {
+        if (voice != null) return
+        if (!foregroundActive || connectedPeer == null || approvedId != connectedPeer?.id ||
+            running || !pointToPoint) {
+            voiceError("Voice needs a verified point-to-point link and no active probe")
+            return
+        }
+        if (app.checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            voiceError("Microphone permission required")
+            return
+        }
+        voiceRejected = 0
+        val session = VoiceSession(app, ::queueVoice, { sender, reason ->
+            handler.post { voiceEnded(sender, reason) }
+        })
+        voice = session
+        voiceStats = session.snapshot()
+        // Preserve existing Windows collector compatibility: archived voice reports
+        // use the recognized probe-* filename but contain their own voice section.
+        voiceArchive = "probe-" + System.currentTimeMillis() + "-" +
+            java.lang.Long.toHexString(SystemClock.elapsedRealtimeNanos()) + ".txt"
+        note("Voice start requested locally")
+        saveReport()
+        session.start()
+        handler.removeCallbacks(voiceRefresh)
+        handler.postDelayed(voiceRefresh, 1000L)
+    }
+
+    private fun queueVoice(sender: VoiceSession, data: ByteArray, created: Long, epoch: Int) {
+        if (outboundVoiceQueue.incrementAndGet() > 4) {
+            outboundVoiceQueue.decrementAndGet(); sender.recordTxDrop(); return
+        }
+        val posted = handler.post {
+            try {
+                val peer = connectedPeer
+                if (voice !== sender || peer == null || approvedId != peer.id ||
+                    !sender.maySend(epoch) || now() - created > VoiceSession.TX_MAX_AGE_NS ||
+                    transport?.send(peer.id, data) != true) {
+                    sender.recordTxDrop()
+                } else sender.recordSubmitted()
+            } finally { outboundVoiceQueue.decrementAndGet() }
+        }
+        if (!posted) { outboundVoiceQueue.decrementAndGet(); sender.recordTxDrop() }
+    }
+
+    fun stopVoice(reason: String = "Voice stopped manually") {
+        voice?.let {
+            it.stop(reason)
+            voiceStats = it.snapshot().copy(rejectedVoice = voiceRejected)
+            publish()
+        }
+    }
+
+    fun muteVoice(muted: Boolean) {
+        val session = voice ?: return
+        session.setMuted(muted)
+        voiceStats = session.snapshot().copy(rejectedVoice = voiceRejected)
+        note(if (muted) "Microphone transmit muted" else "Microphone transmit unmuted")
+        saveReport()
+    }
+
+    private fun voiceEnded(sender: VoiceSession, reason: String) {
+        if (voice !== sender) return
+        handler.removeCallbacks(voiceRefresh)
+        voiceStats = sender.snapshot().copy(rejectedVoice = voiceRejected)
+        voice = null
+        note(reason)
+        saveReport(voiceArchive)
+        voiceArchive = null
+    }
+
     fun startProbe() {
-        if (connectedPeer == null || running || !foregroundActive) return
+        if (connectedPeer == null || running || !foregroundActive || voice != null) return
         val t = now()
         val r = ProbeRun(t, duration, rate)
         run = r; lastRunDuration = duration; lastRunRate = rate; lastRunStrategy = strategyLabel
@@ -281,6 +385,7 @@ internal class LabEngine(
     }
     fun reset(reason: String = "Disconnected manually", stopService: Boolean = true) {
         stopProbe("Interrupted: $reason")
+        stopVoice("Interrupted: $reason")
         transport?.close(); transport = null
         connectedPeer = null; verification = null; peers = emptyList()
         requestedId = null; approvedId = null; requestedName = null; generation++
@@ -289,7 +394,8 @@ internal class LabEngine(
         saveReport()
     }
     fun clearCounters() {
-        if (running) return
+        if (running || voice != null) return
+        voiceStats = VoiceSnapshot(); voiceRejected = 0
         metrics = Snapshot(); incoming = 0; echoSkipped = 0; sendErrors = 0; malformed = 0
         runOutcome = "Not started"; lastRunDuration = null; lastRunRate = null; lastRunStrategy = null
         logLines = emptyList()
@@ -299,6 +405,7 @@ internal class LabEngine(
     fun saveReport(archive: String? = null) {
         refreshPower()
         run?.let { metrics = it.snapshot(now()) }
+        voice?.let { voiceStats = it.snapshot().copy(rejectedVoice = voiceRejected) }
         ReportStore.save(app, report(), archive)
         publish()
     }
@@ -307,7 +414,7 @@ internal class LabEngine(
         return report()
     }
     fun report(): String = buildString {
-        appendLine("RiderMesh Connectivity Lab v0.0.4 / Android")
+        appendLine("RiderMesh Connectivity Lab v0.0.5 / Android")
         appendLine("Device: ${Build.MANUFACTURER} ${Build.MODEL}; Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})")
         appendLine("Wi-Fi Aware: $awareStatus"); appendLine(radioSummary.replace('·', '|')); appendLine("Radio blockers: " + if (radioBlockers.isEmpty()) "none" else radioBlockers.joinToString(" | ")); appendLine("State: " + state.replace('·', '|')); appendLine("Run: $runOutcome")
         appendLine("Probe planned duration: ${lastRunDuration ?: duration}s; observed elapsed: ${metrics.elapsed}s")
@@ -324,9 +431,19 @@ internal class LabEngine(
         appendLine("Ticks=${metrics.ticks}; submitted=${metrics.submitted}; echoed=${metrics.echoed}; timeout=${metrics.missed}; skipped=${metrics.skipped}; pending=${metrics.pending}; late/duplicate=${metrics.late}")
         appendLine("RTT<=100ms=${metrics.within100}; p50=${metrics.p50}; p95=${metrics.p95}; max scheduler gap=${metrics.maxGapMs}ms")
         appendLine("Cumulative peer probes=$incoming; echo drops=$echoSkipped; SDK send errors=$sendErrors; malformed=$malformed")
-        appendLine("RTT is round trip, not voice latency. Test traffic only. Offline conditions must be recorded manually.")
+        appendLine("RTT is round trip, not voice latency. Offline conditions must be recorded manually.")
+        appendLine("--- Voice diagnostics (independent of probe diagnostics) ---")
+        val v = voiceStats
+        appendLine("Voice: ${v.status}; muted=${v.muted}; elapsed=${v.elapsedSeconds}s")
+        appendLine(v.codec)
+        appendLine(v.route); appendLine(v.effects)
+        appendLine("Voice captured=${v.captured}; encoded=${v.encoded}; submitted=${v.submitted}; muted/suppressed=${v.mutedFrames}; capture drops=${v.captureDrops}; TX drops=${v.txDrops}")
+        appendLine("Voice received=${v.received}; decoded=${v.decoded}; missing=${v.missing}; late=${v.late}; duplicate=${v.duplicates}; overflow=${v.overflow}; resync=${v.resync}; buffered=${v.queued}; rejected=${v.rejectedVoice}")
+        appendLine("Voice decode misses=${v.decodeMisses}; playback drops=${v.playbackDrops}; AudioTrack underruns=${v.underruns}; max capture gap=${v.maxCaptureGapMs}ms; max playback gap=${v.maxPlaybackGapMs}ms")
+        appendLine("PCM peak amplitudes (0..32768): local unmuted capture=${v.micPeak}; remote decoded=${v.remotePeak}")
+        appendLine("Jitter target 60ms; missing frames replaced with silence. Voice submission is not delivery confirmation. No audio recordings in reports.")
         appendLine("--- Event log (newest first) ---")
         logLines.forEach { appendLine(it.replace('·', '|')) }
     }
-    fun dispose() { pacer.stop(); transport?.close(); transport = null; handler.removeCallbacksAndMessages(null) }
+    fun dispose() { stopVoice("Engine disposed"); pacer.stop(); transport?.close(); transport = null; handler.removeCallbacksAndMessages(null) }
 }

@@ -11,6 +11,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.AndroidViewModel
 import com.ridermesh.lab.diagnostics.Snapshot
+import com.ridermesh.lab.audio.VoiceSnapshot
 import com.ridermesh.lab.engine.LabEngine
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
@@ -41,7 +42,9 @@ data class LabUiState(
     val runOutcome: String = "Not started",
     val logLines: List<String> = emptyList(),
     val deviceName: String = "Android " + Build.MODEL.take(32),
-    val awareStatus: String = "Wi-Fi Aware not checked"
+    val awareStatus: String = "Wi-Fi Aware not checked",
+    val voiceBusy: Boolean = false,
+    val voice: VoiceSnapshot = VoiceSnapshot()
 )
 
 class LabModel(app: Application) : AndroidViewModel(app) {
@@ -101,6 +104,14 @@ class LabModel(app: Application) : AndroidViewModel(app) {
     val logLines get() = view.logLines
     val deviceName get() = view.deviceName
     val awareStatus get() = view.awareStatus
+
+    val voiceBusy get() = view.voiceBusy
+    val voice get() = view.voice
+
+    fun startVoice(): Unit = act { this.startVoice() }
+    fun stopVoice(): Unit = act { this.stopVoice() }
+    fun muteVoice(value: Boolean): Unit = act { this.muteVoice(value) }
+    fun voiceError(message: String): Unit = act { this.voiceError(message) }
 
     fun updateReadiness(summary: String, blockers: List<String>): Unit = act { this.updateReadiness(summary, blockers.toList()) }
     fun note(message: String): Unit = act { this.note(message) }

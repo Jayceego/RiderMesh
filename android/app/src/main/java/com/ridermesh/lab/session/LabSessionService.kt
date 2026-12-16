@@ -30,6 +30,7 @@ class LabSessionService : Service() {
     private val model get() = LabSession.model(application)
     private var wake: PowerManager.WakeLock? = null
     private var active = false
+    private var notification: Notification? = null
     private val expiration = Runnable {
         model.reset("20-minute lab session limit reached; start a new session")
         stopSelf()
@@ -41,6 +42,33 @@ class LabSessionService : Service() {
         if (intent?.action == ACTION_STOP) {
             model.reset("Stopped from notification")
             stopSelf()
+            return START_NOT_STICKY
+        }
+        if (intent?.action == ACTION_START_VOICE) {
+            if (!active) {
+                model.voiceError("Connect devices before starting voice")
+                stopSelf()
+                return START_NOT_STICKY
+            }
+            try {
+                check(Build.VERSION.SDK_INT >= 29) { "Voice requires Android 10 or later" }
+                check(checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) == android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                    "Microphone permission required"
+                }
+                val n = requireNotNull(notification)
+                // Promote only on an explicit visible-Activity request. The type
+                // stays authorized until session end, but capture happens only on
+                // Start voice; stop/mute are managed by the voice engine.
+                if (Build.VERSION.SDK_INT >= 30) {
+                    startForeground(NOTIFICATION_ID, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE or
+                        ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE)
+                } else {
+                    startForeground(NOTIFICATION_ID, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE)
+                }
+                model.startVoice()
+            } catch (e: Exception) {
+                model.voiceError("Microphone service unavailable: ${e.message}")
+            }
             return START_NOT_STICKY
         }
         val role = intent?.getStringExtra(EXTRA_ROLE)
@@ -58,19 +86,20 @@ class LabSessionService : Service() {
             val stop = PendingIntent.getService(this, 2,
                 Intent(this, LabSessionService::class.java).setAction(ACTION_STOP),
                 PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
-            val notification = Notification.Builder(this, CHANNEL)
+            val n = Notification.Builder(this, CHANNEL)
                 .setSmallIcon(android.R.drawable.ic_dialog_info)
-                .setContentTitle("RiderMesh connectivity test")
-                .setContentText("Active local session · tap to open")
+                .setContentTitle("RiderMesh lab session")
+                .setContentText("Active local session · open to control voice")
                 .setContentIntent(open)
                 .setOngoing(true)
                 .setOnlyAlertOnce(true)
                 .addAction(Notification.Action.Builder(android.R.drawable.ic_menu_close_clear_cancel, "Stop session", stop).build())
                 .build()
+            notification = n
             if (Build.VERSION.SDK_INT >= 29) {
-                startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE)
+                startForeground(NOTIFICATION_ID, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE)
             } else {
-                startForeground(NOTIFICATION_ID, notification)
+                startForeground(NOTIFICATION_ID, n)
             }
             val power = requireNotNull(getSystemService(PowerManager::class.java))
             wake = power.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "com.ridermesh.lab:ActiveTest").apply {
@@ -106,6 +135,7 @@ class LabSessionService : Service() {
 
     companion object {
         const val EXTRA_ROLE = "role"
+        const val ACTION_START_VOICE = "com.ridermesh.lab.START_VOICE"
         private const val ACTION_STOP = "com.ridermesh.lab.STOP_SESSION"
         private const val CHANNEL = "ridermesh_session"
         private const val NOTIFICATION_ID = 301

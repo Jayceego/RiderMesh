@@ -51,7 +51,37 @@ class ProjectChecks(unittest.TestCase):
         permissions = {x.get(name) for x in tree.findall('uses-permission')}
         for permission in ('INTERNET','BLUETOOTH_CONNECT','BLUETOOTH_SCAN','BLUETOOTH_ADVERTISE','NEARBY_WIFI_DEVICES'):
             self.assertIn('android.permission.'+permission, permissions)
-        self.assertNotIn('android.permission.RECORD_AUDIO', permissions)
+        for permission in ('RECORD_AUDIO', 'MODIFY_AUDIO_SETTINGS', 'FOREGROUND_SERVICE_MICROPHONE', 'FOREGROUND_SERVICE_CONNECTED_DEVICE'):
+            self.assertIn('android.permission.' + permission, permissions)
+        service = tree.find('./application/service')
+        self.assertEqual(set(service.get('{http://schemas.android.com/apk/res/android}foregroundServiceType').split('|')), {'connectedDevice', 'microphone'})
+    def test_voice_protocol_reference(self):
+        def decode_voice(data):
+            if not 17 <= len(data) <= 1291 or data[:4] != b'RMA1':
+                return None
+            stream, seq = struct.unpack('>Qi', data[4:16])
+            payload = data[16:]
+            if not stream or seq <= 0:
+                return None
+            toc = payload[0]
+            if toc & 4:
+                return None
+            conf, code = toc >> 3, toc & 3
+            units = ([4,8,16,24][conf & 3] if conf < 12 else
+                     (4 if conf & 1 == 0 else 8) if conf < 16 else 1 << (conf & 3))
+            count = 1 if code == 0 else (2 if code < 3 else payload[1] & 63) if len(payload) >= 2 else 0
+            return (stream, seq, payload) if 1 <= count <= 48 and units*count == 8 else None
+        data = bytes.fromhex('524d41310000000000000007000000010811')
+        self.assertEqual(decode_voice(data), (7, 1, bytes.fromhex('0811')))
+        self.assertIsNone(decode_voice(data[:15]))
+        self.assertIsNone(decode_voice(data[:16]+bytes.fromhex('0c11')))
+        self.assertIsNone(decode_voice(data[:16]+bytes.fromhex('0011')))
+        self.assertIsNone(decode_voice(data[:12]+bytes(4)+data[16:]))
+        self.assertIsNone(decode_voice(data+bytes(1292)))
+        self.assertEqual(decode_voice(data[:16]+bytes.fromhex('910102'))[:2], (7,1))
+        native = ROOT/'android/app/src/test/java/com/ridermesh/lab/VoiceTest.kt'
+        self.assertIn(data.hex(), native.read_text())
+
     def test_native_tests_share_golden_vector_prefix(self):
         prefix = '524d4c3101000000fedcba987654321001020304'
         self.assertIn(prefix, (ROOT/'android/app/src/test/java/com/ridermesh/lab/ProbeTest.kt').read_text())

@@ -21,13 +21,13 @@ private val colors = darkColorScheme(primary = Mint, onPrimary = Navy, backgroun
 private fun number(value: Double?) = value?.let { String.format(Locale.US, "%.1f", it) } ?: "—"
 
 @Composable
-fun LabScreen(m: LabModel, startRole: (String) -> Unit, refresh: () -> Unit, openSettings: (String) -> Unit, share: () -> Unit) {
+fun LabScreen(m: LabModel, startRole: (String) -> Unit, startVoice: () -> Unit, refresh: () -> Unit, openSettings: (String) -> Unit, share: () -> Unit) {
     MaterialTheme(colorScheme = colors) {
         Surface(Modifier.fillMaxSize(), color = Navy) {
             Column(Modifier.fillMaxSize().systemBarsPadding().verticalScroll(rememberScrollState()).padding(20.dp),
                 verticalArrangement = Arrangement.spacedBy(16.dp)) {
                 Text("RiderMesh", fontSize = 32.sp, fontWeight = FontWeight.Bold, color = Mint)
-                Text("CONNECTIVITY LAB  /  v0.0.4", fontSize = 12.sp, color = Color.LightGray)
+                Text("VOICE & CONNECTIVITY LAB  /  v0.0.5", fontSize = 12.sp, color = Color.LightGray)
                 Card(Modifier.fillMaxWidth()) {
                     Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(m.state, fontWeight = FontWeight.SemiBold, fontSize = 19.sp)
@@ -36,7 +36,7 @@ fun LabScreen(m: LabModel, startRole: (String) -> Unit, refresh: () -> Unit, ope
                         Text("Foreground service: " + if (m.foregroundActive) "active" else "idle")
                         Text("Session limit: 20 minutes · disconnect to stop", fontSize = 12.sp)
                         Text(m.powerSummary, fontSize = 12.sp)
-                        Text("Use only while stationary. Voice is not enabled in this build.", fontSize = 12.sp)
+                        Text("Stationary testing only. Start voice explicitly on both devices.", fontSize = 12.sp)
                     }
                 }
                 Card(Modifier.fillMaxWidth()) {
@@ -93,22 +93,51 @@ fun LabScreen(m: LabModel, startRole: (String) -> Unit, refresh: () -> Unit, ope
                 }
                 m.connectedPeer?.let { Text("Verified link: ${it.name}", color = Mint) }
                 HorizontalDivider()
+                Text("Live voice", style = MaterialTheme.typography.titleLarge)
+                Card(Modifier.fillMaxWidth()) {
+                    Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        val v = m.voice
+                        Text(v.status, fontWeight = FontWeight.SemiBold, color = Mint)
+                        Text("Opus · 48 kHz mono · 20 ms · 24 kbps target", fontSize = 12.sp)
+                        Text("Connect both devices in point-to-point mode, then tap Start voice on each. Disconnect Bluetooth headsets; keep volume low.", fontSize = 12.sp)
+                        Button(onClick = { if (m.voiceBusy) m.stopVoice() else startVoice() },
+                            enabled = m.voiceBusy || (m.connectedPeer != null && m.foregroundActive && m.pointToPoint && !m.running),
+                            modifier = Modifier.fillMaxWidth()) {
+                            Text(if (m.voiceBusy) "Stop voice" else "Start voice")
+                        }
+                        if (m.voiceBusy) {
+                            OutlinedButton(onClick = { m.muteVoice(!v.muted) },
+                                enabled = v.status == "Voice active", modifier = Modifier.fillMaxWidth()) {
+                                Text(if (v.muted) "Unmute microphone" else "Mute microphone")
+                            }
+                            Text(if (v.muted) "Transmit muted · microphone stays initialized" else "Microphone live when voice is active", fontSize = 12.sp)
+                        }
+                        Text(v.route, fontSize = 12.sp)
+                        Text(v.effects, fontSize = 12.sp)
+                        Text("Sent ${v.submitted} · received ${v.received} · decoded ${v.decoded}", color = Mint)
+                        Text("TX drops ${v.txDrops} · missing ${v.missing} · late ${v.late} · decode misses ${v.decodeMisses}", fontSize = 12.sp)
+                        Text("Elapsed ${number(v.elapsedSeconds)} s · playback drops ${v.playbackDrops}", fontSize = 12.sp)
+                        Text("Peak amplitude: mic ${v.micPeak} · remote ${v.remotePeak}", fontSize = 12.sp)
+                        Text("Start with built-in microphone and speaker only. Full reports include codec, timing, routing, and loss counters; no audio is saved.", fontSize = 12.sp)
+                    }
+                }
+                HorizontalDivider()
                 Text("Packet diagnostics", style = MaterialTheme.typography.titleLarge)
                 Text("Dedicated timing and packet worker. 80-byte probes; choose the same rate for comparisons.")
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     listOf(10, 25, 50).forEach { rate ->
-                        FilterChip(selected = m.rate == rate, onClick = { m.changeRate(rate) }, enabled = !m.running,
+                        FilterChip(selected = m.rate == rate, onClick = { m.changeRate(rate) }, enabled = !m.running && !m.voiceBusy,
                             label = { Text("$rate/s") })
                     }
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     listOf(10, 60, 600).forEach { d ->
-                        FilterChip(selected = m.duration == d, onClick = { m.changeDuration(d) }, enabled = !m.running,
+                        FilterChip(selected = m.duration == d, onClick = { m.changeDuration(d) }, enabled = !m.running && !m.voiceBusy,
                             label = { Text(if (d == 600) "10 min" else "${d}s") })
                     }
                 }
                 Button(onClick = { if (m.running) m.stopProbe() else m.startProbe() },
-                    enabled = m.connectedPeer != null && m.foregroundActive, modifier = Modifier.fillMaxWidth()) {
+                    enabled = m.connectedPeer != null && m.foregroundActive && !m.voiceBusy, modifier = Modifier.fillMaxWidth()) {
                     Text(if (m.running) "Stop probe" else "Start probe")
                 }
                 Text(m.runOutcome, fontSize = 13.sp)
@@ -136,7 +165,7 @@ fun LabScreen(m: LabModel, startRole: (String) -> Unit, refresh: () -> Unit, ope
                 Text("Reports are saved privately on this phone. Metrics are round-trip, not one-way audio latency. Screen-lock continuity is experimental.", fontSize = 12.sp)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedButton(onClick = share, modifier = Modifier.weight(1f)) { Text("Share report") }
-                    OutlinedButton(onClick = m::clearCounters, enabled = !m.running, modifier = Modifier.weight(1f)) { Text("Clear metrics") }
+                    OutlinedButton(onClick = m::clearCounters, enabled = !m.running && !m.voiceBusy, modifier = Modifier.weight(1f)) { Text("Clear metrics") }
                 }
                 Text("Event log", style = MaterialTheme.typography.titleMedium)
                 if (m.logLines.isEmpty()) Text("No events yet")
