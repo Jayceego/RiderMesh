@@ -29,6 +29,8 @@ class LabModel(private val app: Application) : AndroidViewModel(app), LabTranspo
     private var lastRunDuration: Int? = null
     private var generation = 0L
     private var nextRefresh = 0L
+    var radioSummary by mutableStateOf("Radio status not checked"); private set
+    var radioBlockers by mutableStateOf<List<String>>(emptyList()); private set
     var role by mutableStateOf("Idle"); private set
     var state by mutableStateOf("Ready"); private set
     var peers by mutableStateOf<List<Peer>>(emptyList()); private set
@@ -54,6 +56,12 @@ class LabModel(private val app: Application) : AndroidViewModel(app), LabTranspo
         val timestamp = SimpleDateFormat("HH:mm:ss.SSS", Locale.US).format(Date())
         logLines = (listOf("$timestamp  $message") + logLines).take(120)
     }
+    fun updateReadiness(summary: String, blockers: List<String>) {
+        if (radioSummary != summary || radioBlockers != blockers) {
+            radioSummary = summary; radioBlockers = blockers
+            note("Radio status updated: " + summary.replace("\n", " | "))
+        }
+    }
     fun changeDuration(value: Int) { if (!running) duration = value }
     fun setName(value: String) { if (role == "Idle") deviceName = value.take(40) }
     fun startRole(value: String) {
@@ -61,8 +69,8 @@ class LabModel(private val app: Application) : AndroidViewModel(app), LabTranspo
         val name = deviceName.trim()
         if (name.isEmpty()) { error("Enter a device label"); return }
         role = value
-        transport = NearbyLabTransport(app, this)
         try {
+            transport = NearbyLabTransport(app, this)
             if (role == "Advertise") transport?.advertise(name) else transport?.discover()
         } catch (e: Exception) { error("Unable to start: ${e.message}") }
     }
@@ -177,9 +185,9 @@ class LabModel(private val app: Application) : AndroidViewModel(app), LabTranspo
         runOutcome = "Not started"; lastRunDuration = null; logLines = emptyList()
     }
     fun report(): String = buildString {
-        appendLine("RiderMesh Connectivity Lab v0.0.1 / Android")
+        appendLine("RiderMesh Connectivity Lab v0.0.2 / Android")
         appendLine("Device: ${Build.MANUFACTURER} ${Build.MODEL}; Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})")
-        appendLine("Wi-Fi Aware: $awareStatus"); appendLine("State: $state"); appendLine("Run: $runOutcome")
+        appendLine("Wi-Fi Aware: $awareStatus"); appendLine(radioSummary); appendLine("Radio blockers: " + if (radioBlockers.isEmpty()) "none" else radioBlockers.joinToString(" | ")); appendLine("State: $state"); appendLine("Run: $runOutcome")
         appendLine("Probe planned duration: ${lastRunDuration ?: duration}s; observed elapsed: ${metrics.elapsed}s")
         appendLine("Expected ticks for a complete run: ${(lastRunDuration ?: duration)*50}")
         appendLine("Ticks=${metrics.ticks}; submitted=${metrics.submitted}; echoed=${metrics.echoed}; timeout=${metrics.missed}; skipped=${metrics.skipped}; pending=${metrics.pending}; late/duplicate=${metrics.late}")

@@ -1,10 +1,15 @@
 package com.ridermesh.lab
 
 import android.Manifest
+import android.bluetooth.BluetoothManager
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.location.LocationManager
+import android.net.Uri
+import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.Bundle
+import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
@@ -16,14 +21,18 @@ import com.ridermesh.lab.ui.LabScreen
 class MainActivity : ComponentActivity() {
     private val model by viewModels<LabModel>()
     private var pendingRole: String? = null
+
     private val permissions = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
         val role = pendingRole
         pendingRole = null
-        if (role != null && requiredPermissions().all { checkSelfPermission(it) == PackageManager.PERMISSION_GRANTED }) model.startRole(role)
-        else model.error("Nearby permissions denied. Review app permissions in Settings.")
+        refreshReadiness()
+        val denied = missingRuntimePermissions()
+        if (denied.isNotEmpty()) {
+            model.error("Nearby permission denied: ${denied.joinToString { it.substringAfterLast('.') }}. Open App permissions and allow Nearby devices; on older Android also allow Location.")
+        } else if (role != null) startRole(role, askPermissions = false)
     }
 
-    private fun requiredPermissions(): List<String> = buildList {
+    private fun runtimePermissions(): List<String> = buildList {
         if (Build.VERSION.SDK_INT <= 32) add(Manifest.permission.ACCESS_COARSE_LOCATION)
         if (Build.VERSION.SDK_INT in 29..32) add(Manifest.permission.ACCESS_FINE_LOCATION)
         if (Build.VERSION.SDK_INT >= 31) {
@@ -33,27 +42,131 @@ class MainActivity : ComponentActivity() {
         }
         if (Build.VERSION.SDK_INT >= 33) add(Manifest.permission.NEARBY_WIFI_DEVICES)
     }
-    private fun startRole(role: String) {
-        val availability = GoogleApiAvailability.getInstance()
-        val result = availability.isGooglePlayServicesAvailable(this)
-        if (result != 0) {
-            model.error("Google Play services unavailable: $result")
-            if (availability.isUserResolvableError(result)) availability.getErrorDialog(this, result, 1)?.show()
+
+    private fun manifestPermissions(): List<String> = buildList {
+        add(Manifest.permission.INTERNET)
+        add(Manifest.permission.ACCESS_NETWORK_STATE)
+        add(Manifest.permission.ACCESS_WIFI_STATE)
+        add(Manifest.permission.CHANGE_WIFI_STATE)
+        if (Build.VERSION.SDK_INT <= 30) {
+            add(Manifest.permission.BLUETOOTH)
+            add(Manifest.permission.BLUETOOTH_ADMIN)
+        }
+    }
+
+    private fun missingRuntimePermissions() = runtimePermissions().filter { checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED }
+
+    private data class Readiness(val summary: String, val blockers: List<String>, val playStatus: Int)
+
+    @Suppress("MissingPermission", "DEPRECATION")
+    private fun readReadiness(): Readiness {
+        val blockers = mutableListOf<String>()
+        val missingManifest = manifestPermissions().filter { checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED }
+        val denied = missingRuntimePermissions()
+        if (missingManifest.isNotEmpty()) blockers += "App manifest missing: ${missingManifest.joinToString { it.substringAfterLast('.') }}. Install the corrected APK."
+        if (denied.isNotEmpty()) blockers += "Allow ${denied.joinToString { it.substringAfterLast('.') }} in App permissions."
+
+        val playStatus = GoogleApiAvailability.getInstance().isGooglePlayServicesAvailable(this)
+        val playVersion = runCatching { packageManager.getPackageInfo("com.google.android.gms", 0).versionName }.getOrNull() ?: "unknown"
+        if (playStatus != 0) blockers += "Google Play services is unavailable (status $playStatus). Update or enable it."
+
+        val bluetooth = runCatching { getSystemService(BluetoothManager::class.java)?.adapter }.getOrNull()
+        val bluetoothEnabled = if (Build.VERSION.SDK_INT >= 31 && checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED) null
+            else runCatching { bluetooth?.isEnabled }.getOrNull()
+        val bleDeclared = packageManager.hasSystemFeature(PackageManager.FEATURE_BLUETOOTH_LE)
+        val wifiEnabled = runCatching { applicationContext.getSystemService(WifiManager::class.java)?.isWifiEnabled }.getOrNull()
+        val locationEnabled = runCatching { getSystemService(LocationManager::class.java)?.isLocationEnabled }.getOrNull()
+        val airplaneMode = runCatching { Settings.Global.getInt(contentResolver, Settings.Global.AIRPLANE_MODE_ON, 0) == 1 }.getOrNull()
+        if (bluetooth == null) blockers += "Bluetooth adapter not available on this phone."
+        else if (bluetoothEnabled == false) blockers += "Turn Bluetooth ON in phone settings."
+        else if (bluetoothEnabled == null && denied.isEmpty()) blockers += "Cannot read Bluetooth state. Check phone settings."
+        if (wifiEnabled == false) blockers += "Turn Wi-Fi ON. Internet or a connected Wi-Fi network is not required."
+        else if (wifiEnabled == null) blockers += "Cannot read Wi-Fi state. Check phone settings."
+        if (Build.VERSION.SDK_INT <= 32 && locationEnabled != true) blockers += "On this Android version, turn Location ON for discovery."
+
+        fun state(value: Boolean?) = when (value) { true -> "ON"; false -> "OFF"; null -> "unknown" }
+        val summary = "Bluetooth: ${state(bluetoothEnabled)} · Wi-Fi: ${state(wifiEnabled)}\n" +
+            "Location: ${state(locationEnabled)} · Airplane mode: ${state(airplaneMode)}\n" +
+            "BLE feature: ${if (bleDeclared) "declared" else "not declared"} · Nearby permissions: ${if (denied.isEmpty() && missingManifest.isEmpty()) "granted" else "missing ${denied.size + missingManifest.size}"}\n" +
+            "Play services: ${if (playStatus == 0) "available" else "status $playStatus"} ($playVersion)"
+        return Readiness(summary, blockers, playStatus)
+    }
+
+    private fun refreshReadiness(): Readiness {
+        val r = readReadiness()
+        model.updateReadiness(r.summary, r.blockers)
+        return r
+    }
+
+    private fun startRole(role: String, askPermissions: Boolean = true) {
+        if (model.role != "Idle" || pendingRole != null) return
+        val readiness = refreshReadiness()
+        if (readiness.playStatus != 0) {
+            model.error("Google Play services unavailable. Open Play Store and update it, then retry.")
+            val availability = GoogleApiAvailability.getInstance()
+            if (availability.isUserResolvableError(readiness.playStatus))
+                availability.getErrorDialog(this, readiness.playStatus, 1)?.show()
             return
         }
-        val missing = requiredPermissions().filter { checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED }
-        if (missing.isEmpty()) model.startRole(role)
-        else { pendingRole = role; permissions.launch(missing.toTypedArray()) }
+        val missingNormal = manifestPermissions().filter { checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED }
+        if (missingNormal.isNotEmpty()) {
+            model.error("Required manifest permissions missing: ${missingNormal.joinToString { it.substringAfterLast('.') }}.")
+            return
+        }
+        val denied = missingRuntimePermissions()
+        if (denied.isNotEmpty() && askPermissions) {
+            pendingRole = role
+            permissions.launch(denied.toTypedArray())
+            return
+        }
+        if (readiness.blockers.isNotEmpty()) {
+            model.error(readiness.blockers.joinToString("\n"))
+            return
+        }
+        model.note("Radio preflight passed for $role")
+        model.startRole(role)
     }
+
+    private fun openSettings(which: String) {
+        val intent = when (which) {
+            "Bluetooth" -> Intent(Settings.ACTION_BLUETOOTH_SETTINGS)
+            "Wi-Fi" -> Intent(Settings.ACTION_WIFI_SETTINGS)
+            "Location" -> Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS)
+            else -> Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName"))
+        }
+        runCatching { startActivity(intent) }.onFailure {
+            model.note("Unable to open $which settings; open Settings manually")
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        setContent { LabScreen(model, ::startRole) {
-            val intent = Intent(Intent.ACTION_SEND).apply {
-                type = "text/plain"; putExtra(Intent.EXTRA_TEXT, model.report())
-            }
-            startActivity(Intent.createChooser(intent, "Share diagnostic report"))
-        } }
+        pendingRole = savedInstanceState?.getString("pendingRole")
+        setContent {
+            LabScreen(
+                m = model,
+                startRole = { startRole(it) },
+                refresh = { refreshReadiness() },
+                openSettings = ::openSettings,
+                share = {
+                    refreshReadiness()
+                    val intent = Intent(Intent.ACTION_SEND).apply {
+                        type = "text/plain"; putExtra(Intent.EXTRA_TEXT, model.report())
+                    }
+                    startActivity(Intent.createChooser(intent, "Share diagnostic report"))
+                }
+            )
+        }
     }
-    override fun onResume() { super.onResume(); model.note("Activity resumed") }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        outState.putString("pendingRole", pendingRole)
+        super.onSaveInstanceState(outState)
+    }
+    override fun onResume() {
+        super.onResume()
+        refreshReadiness()
+        model.note("Activity resumed")
+    }
     override fun onPause() { model.note("Activity paused / possibly screen locked"); super.onPause() }
 }

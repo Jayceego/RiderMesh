@@ -21,19 +21,37 @@ private val colors = darkColorScheme(primary = Mint, onPrimary = Navy, backgroun
 private fun number(value: Double?) = value?.let { String.format(Locale.US, "%.1f", it) } ?: "—"
 
 @Composable
-fun LabScreen(m: LabModel, startRole: (String) -> Unit, share: () -> Unit) {
+fun LabScreen(m: LabModel, startRole: (String) -> Unit, refresh: () -> Unit, openSettings: (String) -> Unit, share: () -> Unit) {
     MaterialTheme(colorScheme = colors) {
         Surface(Modifier.fillMaxSize(), color = Navy) {
             Column(Modifier.fillMaxSize().systemBarsPadding().verticalScroll(rememberScrollState()).padding(20.dp),
                 verticalArrangement = Arrangement.spacedBy(16.dp)) {
                 Text("RiderMesh", fontSize = 32.sp, fontWeight = FontWeight.Bold, color = Mint)
-                Text("CONNECTIVITY LAB  /  v0.0.1", fontSize = 12.sp, color = Color.LightGray)
+                Text("CONNECTIVITY LAB  /  v0.0.2", fontSize = 12.sp, color = Color.LightGray)
                 Card(Modifier.fillMaxWidth()) {
                     Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(m.state, fontWeight = FontWeight.SemiBold, fontSize = 19.sp)
                         Text("Nearby Connections · Cluster · Two-device lab")
                         Text("Wi-Fi Aware: ${m.awareStatus}", fontSize = 12.sp)
                         Text("Use only while stationary. Voice is not enabled in this build.", fontSize = 12.sp)
+                    }
+                }
+                Card(Modifier.fillMaxWidth()) {
+                    Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text("Radio readiness", style = MaterialTheme.typography.titleMedium)
+                        Text(m.radioSummary, fontSize = 13.sp)
+                        if (m.radioBlockers.isEmpty()) Text("Readiness checks passed; actual connection still requires testing.", color = Mint, fontSize = 12.sp)
+                        else m.radioBlockers.forEach { Text(it, color = Color(0xFFFFC487), fontSize = 12.sp) }
+                        Text("Both radios must be on. No internet connection is required.", fontSize = 12.sp)
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedButton(onClick = { openSettings("Bluetooth") }, modifier = Modifier.weight(1f)) { Text("Bluetooth") }
+                            OutlinedButton(onClick = { openSettings("Wi-Fi") }, modifier = Modifier.weight(1f)) { Text("Wi-Fi") }
+                        }
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedButton(onClick = { openSettings("App") }, modifier = Modifier.weight(1f)) { Text("App permissions") }
+                            OutlinedButton(onClick = { openSettings("Location") }, modifier = Modifier.weight(1f)) { Text("Location") }
+                        }
+                        OutlinedButton(onClick = refresh, modifier = Modifier.fillMaxWidth()) { Text("Check radios again") }
                     }
                 }
                 OutlinedTextField(value = m.deviceName, onValueChange = m::setName, label = { Text("Device label") },
