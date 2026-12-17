@@ -9,6 +9,8 @@ interface LabTransport {
     fun disconnect(endpoint: String)
     /** Returns false if the bounded SDK send queue is full or closed. */
     fun send(endpoint: String, data: ByteArray): Boolean
+    /** Local pending SDK age, not radio or one-way latency. */
+    fun oldestPendingMs(): Long = 0L
     fun queueSummary(): String = "Queue unavailable"
     fun close()
 

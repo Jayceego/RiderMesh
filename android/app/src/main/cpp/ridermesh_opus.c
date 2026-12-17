@@ -47,6 +47,12 @@ JNIEXPORT jlong JNICALL Java_com_ridermesh_lab_audio_NativeOpusBridge_createDeco
     }
     return as_handle(dec);
 }
+JNIEXPORT jint JNICALL Java_com_ridermesh_lab_audio_NativeOpusBridge_setBitrate
+  (JNIEnv *env, jclass cls, jlong handle, jint bitrate) {
+    (void)env; (void)cls;
+    if (handle == 0 || (bitrate != 12000 && bitrate != 16000 && bitrate != 24000)) return OPUS_BAD_ARG;
+    return opus_encoder_ctl(enc_ptr(handle), OPUS_SET_BITRATE(bitrate));
+}
 JNIEXPORT jint JNICALL Java_com_ridermesh_lab_audio_NativeOpusBridge_encode
   (JNIEnv *env, jclass cls, jlong handle, jshortArray pcm, jbyteArray packet) {
     (void)cls;

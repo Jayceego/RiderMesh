@@ -38,6 +38,8 @@ try:
     pcm, output = (S*960)(), (S*960)()
     decoded = concealed = fec = peak = 0
     for frame in range(500):
+        if frame in (100, 200, 300, 400):
+            assert enc_ctl(enc,4002,I({100:16000,200:12000,300:16000,400:24000}[frame])) == 0
         for i in range(960):
             pcm[i] = int(8000*math.sin(2*math.pi*440*(frame*960+i)/48000))
         n = encode(enc,pcm,960,packet,1275)

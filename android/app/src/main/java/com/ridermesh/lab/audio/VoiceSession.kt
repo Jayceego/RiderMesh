@@ -24,7 +24,7 @@ import java.util.concurrent.locks.LockSupport
 
 data class VoiceSnapshot(
     val status: String = "Not started", val muted: Boolean = false,
-    val elapsedSeconds: Double = 0.0, val codec: String = "Opus / 48 kHz mono / 20 ms / 24 kbps target",
+    val elapsedSeconds: Double = 0.0, val codec: String = "Opus / 48 kHz mono / 20 ms / 12–24 kbps adaptive target",
     val route: String = "Not initialized", val effects: String = "Not initialized",
     val captured: Int = 0, val encoded: Int = 0, val submitted: Int = 0,
     val mutedFrames: Int = 0, val captureDrops: Int = 0, val txDrops: Int = 0,
@@ -37,7 +37,8 @@ data class VoiceSnapshot(
     val decoderResets: Int = 0, val maxEncodeUs: Int = 0, val maxDecodeUs: Int = 0,
     val quality: String = "Waiting", val targetMs: Int = 60, val peakTargetMs: Int = 60,
     val jitterMs: Int = 0, val arrivalGapMs: Int = 0, val waitP95: Int = -1, val peakWaitMs: Int = 0,
-    val fecAttempts: Int = 0, val helmet: Boolean = false, val fieldTag: String = "Indoor"
+    val fecAttempts: Int = 0, val helmet: Boolean = false, val fieldTag: String = "Indoor",
+    val bitrate: Int = 24_000
 )
 
 /** Voice workers own audio resources; the networking worker never performs codec
@@ -56,7 +57,10 @@ internal class VoiceSession(
     private val muteEpoch = AtomicInteger(0) // odd: muted; even: unmuted
     private val route = AtomicReference("Starting")
     private val effects = AtomicReference("Starting")
-    private val codecs = AtomicReference("Opus / 48 kHz mono / 20 ms / 24 kbps target")
+    private val codecs = AtomicReference("Opus / 48 kHz mono / 20 ms / 12–24 kbps adaptive target")
+    private val desiredBitrate = AtomicInteger(NativeOpus.BITRATE)
+    private val appliedBitrate = AtomicInteger(NativeOpus.BITRATE)
+    fun changeBitrate(value: Int) { desiredBitrate.set(value) }
     private val jitter = VoiceJitter()
     private val start = now()
     @Volatile private var ended = 0L
@@ -118,7 +122,7 @@ internal class VoiceSession(
             decoderResets = decoderResets.get(), maxEncodeUs = maxEncodeUs.get(), maxDecodeUs = maxDecodeUs.get(),
             quality = j.quality, targetMs = j.targetMs, peakTargetMs = j.peakTargetMs,
             jitterMs = j.jitterMs, arrivalGapMs = j.maxGapMs, waitP95 = j.waitP95,
-            peakWaitMs = j.peakWaitMs, fecAttempts = fecAttempts.get(), helmet = helmet, fieldTag = fieldTag)
+            peakWaitMs = j.peakWaitMs, fecAttempts = fecAttempts.get(), helmet = helmet, fieldTag = fieldTag, bitrate = appliedBitrate.get())
     }
 
     @SuppressLint("MissingPermission")
@@ -207,7 +211,7 @@ internal class VoiceSession(
             check(player.state == AudioTrack.STATE_INITIALIZED) { "Speaker failed to initialize" }
             val enc = NativeOpus.Encoder(); encoder = enc
             val dec = NativeOpus.Decoder(); decoder = dec
-            codecs.set("Native ${NativeOpus.version()} / 48 kHz mono / 20 ms / 24 kbps target; synchronous encode/decode; in-band FEC + PLC")
+            codecs.set("Native ${NativeOpus.version()} / 48 kHz mono / 20 ms / 12–24 kbps adaptive target; synchronous encode/decode; in-band FEC + PLC")
             check(alive.get()) { "Voice stopped before capture" }
             rec.startRecording()
             check(rec.recordingState == AudioRecord.RECORDSTATE_RECORDING) { "Microphone not recording; check permission and privacy switch" }
@@ -313,6 +317,11 @@ internal class VoiceSession(
             if (suppress) samples.fill(0)
             updatePeak(micPeak, samples.maxOf { kotlin.math.abs(it.toInt()) })
             val started = now()
+            val target = desiredBitrate.get()
+            if (target != appliedBitrate.get()) {
+                encoder.setBitrate(target)
+                appliedBitrate.set(target)
+            }
             val packet = encoder.encode(samples)
             maxMicros(maxEncodeUs, now() - started)
             encoded.incrementAndGet()

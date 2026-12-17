@@ -94,9 +94,9 @@ class ProjectChecks(unittest.TestCase):
         self.assertIn('SHA256=6ffcb593207be92584df15b32466ed64bbec99109f007c82205f0194572411a1', cmake)
         self.assertIn('target_link_libraries(ridermesh_opus PRIVATE opus)', cmake)
         self.assertIn('externalNativeBuild', gradle)
-        self.assertIn('versionName = "0.0.6"', gradle)
+        self.assertIn('versionName = "0.0.7"', gradle)
         self.assertIn('System.loadLibrary("ridermesh_opus")', java)
-        for name in ('version','createEncoder','createDecoder','encode','decode','resetDecoder','destroyEncoder','destroyDecoder'):
+        for name in ('version','createEncoder','createDecoder','setBitrate','encode','decode','resetDecoder','destroyEncoder','destroyDecoder'):
             self.assertIn('NativeOpusBridge_'+name, bridge)
         self.assertIn('NativeOpus.selfTest()', session)
         self.assertNotIn('PlatformOpus.', session)
@@ -122,6 +122,10 @@ class ProjectChecks(unittest.TestCase):
     def test_playout_controller(self):
         import subprocess, sys
         subprocess.run([sys.executable,str(ROOT/'tests/check_playout.py')],check=True)
+
+    def test_link_relay_controller(self):
+        import subprocess, sys
+        subprocess.run([sys.executable,str(ROOT/"tests/check_link_relay.py")],check=True)
 
     def test_native_tests_share_golden_vector_prefix(self):
         prefix = '524d4c3101000000fedcba987654321001020304'

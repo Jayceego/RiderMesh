@@ -6,6 +6,8 @@ import android.content.Intent
 import android.os.PowerManager
 import com.ridermesh.lab.session.LabSessionService
 import android.net.wifi.aware.WifiAwareManager
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
@@ -36,6 +38,28 @@ internal class LabEngine(
     private var helmet = false
     private var fieldTag = "Indoor"
     private var timing: VoiceTiming? = null
+    private var linkPolicy = LinkPolicy()
+    private var lastVoiceDrops = 0
+    private var linkHealth = "Not sampled"
+    private var internetPath = "Not checked"
+    private var lastTransportSummary = "SDK queue unavailable"
+    private fun refreshInternet() {
+        internetPath = runCatching {
+            val cm = app.getSystemService(ConnectivityManager::class.java)
+            val caps = cm?.let { it.getNetworkCapabilities(it.activeNetwork) }
+            if (caps == null) "No default network" else {
+                val medium = when {
+                    caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN) -> "VPN"
+                    caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> "Wi-Fi"
+                    caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> "Cellular"
+                    caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) -> "Ethernet"
+                    else -> "Other"
+                }
+                medium + if (caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED))
+                    " · internet validated by Android" else " · internet not validated"
+            }
+        }.getOrDefault("Default network unknown")
+    }
     fun changeHelmet(value: Boolean) {
         if (voice == null && (!value || Build.VERSION.SDK_INT >= 31)) helmet = value
     }
@@ -52,8 +76,19 @@ internal class LabEngine(
             voiceStats = active.snapshot().copy(rejectedVoice = voiceRejected)
             val peer = connectedPeer
             if (voiceStats.status == "Voice active" && peer != null && peer.id == approvedId) {
-                timing?.tick(now()) { bytes -> transport?.send(peer.id, bytes) == true }
+                val t = now()
+                val pending = transport?.oldestPendingMs() ?: 0L
+                val rtt = timing?.recentRttMs(t) ?: -1
+                val drops = (voiceStats.txDrops - lastVoiceDrops).coerceAtLeast(0)
+                lastVoiceDrops = voiceStats.txDrops
+                val bitrate = linkPolicy.sample(pending, rtt, drops)
+                active.changeBitrate(bitrate)
+                linkHealth = linkPolicy.label() + " · oldest SDK pending=" + pending + "ms · recent RTT=" +
+                    (if (rtt >= 0) "${rtt}ms" else if (rtt == -2) "stalled" else "unknown") +
+                    " · last interval TX drops=" + drops
+                timing?.tick(t) { bytes -> transport?.send(peer.id, bytes) == true }
             }
+            refreshInternet()
             publish()
             val t = now()
             if (t - lastSave >= 5_000_000_000L) { lastSave = t; saveReport() }
@@ -125,7 +160,7 @@ internal class LabEngine(
             echoSkipped = echoSkipped, sendErrors = sendErrors, malformed = malformed,
             runOutcome = runOutcome, logLines = logLines, deviceName = deviceName,
             helmet = helmet, fieldTag = fieldTag, timing = timing?.summary().orEmpty(),
-            awareStatus = awareStatus, voiceBusy = voice != null, voice = voiceStats
+            awareStatus = awareStatus, internetPath = internetPath, linkHealth = linkHealth, voiceBusy = voice != null, voice = voiceStats
         ))
     }
 
@@ -322,6 +357,7 @@ internal class LabEngine(
         }
         voiceRejected = 0
         timing = VoiceTiming()
+        linkPolicy = LinkPolicy(); lastVoiceDrops = 0; linkHealth = "Waiting for samples"
         val session = VoiceSession(app, helmet, fieldTag, ::queueVoice, { sender, reason ->
             handler.post { voiceEnded(sender, reason) }
         })
@@ -404,6 +440,7 @@ internal class LabEngine(
     fun reset(reason: String = "Disconnected manually", stopService: Boolean = true) {
         stopProbe("Interrupted: $reason")
         stopVoice("Interrupted: $reason")
+        lastTransportSummary = transport?.queueSummary() ?: lastTransportSummary
         transport?.close(); transport = null
         connectedPeer = null; verification = null; peers = emptyList()
         requestedId = null; approvedId = null; requestedName = null; generation++
@@ -421,7 +458,7 @@ internal class LabEngine(
         saveReport()
     }
     fun saveReport(archive: String? = null) {
-        refreshPower()
+        refreshPower(); refreshInternet()
         run?.let { metrics = it.snapshot(now()) }
         voice?.let { voiceStats = it.snapshot().copy(rejectedVoice = voiceRejected) }
         ReportStore.save(app, report(), archive)
@@ -432,14 +469,15 @@ internal class LabEngine(
         return report()
     }
     fun report(): String = buildString {
-        appendLine("RiderMesh Connectivity Lab v0.0.6 / Android")
+        appendLine("RiderMesh Connectivity Lab v0.0.7 / Android")
         appendLine("Device: ${Build.MANUFACTURER} ${Build.MODEL}; Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})")
         appendLine("Wi-Fi Aware: $awareStatus"); appendLine(radioSummary.replace('·', '|')); appendLine("Radio blockers: " + if (radioBlockers.isEmpty()) "none" else radioBlockers.joinToString(" | ")); appendLine("State: " + state.replace('·', '|')); appendLine("Run: $runOutcome")
         appendLine("Probe planned duration: ${lastRunDuration ?: duration}s; observed elapsed: ${metrics.elapsed}s")
         appendLine("Connection strategy: " + (lastRunStrategy ?: strategyLabel) + "; probe rate=" + (lastRunRate ?: rate) + "/s")
         appendLine("Foreground active=$foregroundActive; bounded wake lock acquired at start=$wakeRequested; recovery attempts=$recoveryCount")
         appendLine(powerSummary)
-        appendLine(transport?.queueSummary() ?: "SDK queue unavailable")
+        appendLine(transport?.queueSummary() ?: "Last link: $lastTransportSummary")
+        appendLine("Android default network: $internetPath; local voice still uses Nearby, not cloud")
         appendLine("Engine: serialized worker; deadline clock=elapsed realtime; RTT percentiles rounded up to 1ms")
         appendLine("Scheduler missed=" + metrics.schedulerMissed + "; worker callbacks=" + metrics.callbacks +
             "; early callbacks=" + metrics.earlyCallbacks + "; max slot lateness=" + metrics.maxDeadlineLateMs + "ms")
@@ -454,6 +492,7 @@ internal class LabEngine(
         val v = voiceStats
         appendLine("Voice: ${v.status}; muted=${v.muted}; elapsed=${v.elapsedSeconds}s")
         appendLine(v.codec)
+        appendLine("Applied encoder target=${v.bitrate / 1000}kbps; outgoing link: $linkHealth")
         appendLine("Native codec self-test: ${v.codecSelfTest}")
         appendLine(v.route); appendLine(v.effects)
         appendLine("Voice captured=${v.captured}; encoded=${v.encoded}; submitted=${v.submitted}; muted/suppressed=${v.mutedFrames}; capture drops=${v.captureDrops}; TX drops=${v.txDrops}")

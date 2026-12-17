@@ -23,6 +23,10 @@ internal object NativeOpus {
         catch (e: LinkageError) { throw IllegalStateException("Native Opus encoder unavailable", e) }
         private val output = ByteArray(VoicePacket.MAX_OPUS)
         init { check(handle != 0L) { "Cannot initialize native Opus encoder" } }
+        fun setBitrate(bitrate: Int) {
+            check(handle != 0L)
+            check(NativeOpusBridge.setBitrate(handle, bitrate) == 0) { "Native Opus bitrate change failed" }
+        }
         fun encode(samples: ShortArray): ByteArray {
             check(handle != 0L && samples.size == FRAME_SAMPLES)
             val n = NativeOpusBridge.encode(handle, samples, output)
@@ -68,6 +72,8 @@ internal object NativeOpus {
                 val output = ShortArray(FRAME_SAMPLES)
                 var peak = 0
                 repeat(12) { frame ->
+                    if (frame == 4) enc.setBitrate(16_000)
+                    if (frame == 8) enc.setBitrate(12_000)
                     for (i in samples.indices) {
                         samples[i] = (8_000 * sin(2 * PI * 440.0 *
                             (frame * FRAME_SAMPLES + i) / SAMPLE_RATE)).toInt().toShort()

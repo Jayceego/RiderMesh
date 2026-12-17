@@ -27,12 +27,14 @@ fun LabScreen(m: LabModel, startRole: (String) -> Unit, startVoice: () -> Unit, 
             Column(Modifier.fillMaxSize().systemBarsPadding().verticalScroll(rememberScrollState()).padding(20.dp),
                 verticalArrangement = Arrangement.spacedBy(16.dp)) {
                 Text("RiderMesh", fontSize = 32.sp, fontWeight = FontWeight.Bold, color = Mint)
-                Text("VOICE & CONNECTIVITY LAB  /  v0.0.6", fontSize = 12.sp, color = Color.LightGray)
+                Text("VOICE & CONNECTIVITY LAB  /  v0.0.7", fontSize = 12.sp, color = Color.LightGray)
                 Card(Modifier.fillMaxWidth()) {
                     Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(m.state, fontWeight = FontWeight.SemiBold, fontSize = 19.sp)
                         Text("Nearby Connections · " + m.strategyLabel + " · Two-device lab")
                         Text("Wi-Fi Aware: ${m.awareStatus}", fontSize = 12.sp)
+                        Text("Default network: ${m.internetPath}", fontSize = 12.sp)
+                        Text("Voice: local Nearby only", fontSize = 12.sp)
                         Text("Foreground service: " + if (m.foregroundActive) "active" else "idle")
                         Text("Session limit: 20 minutes · disconnect to stop", fontSize = 12.sp)
                         Text(m.powerSummary, fontSize = 12.sp)
@@ -98,7 +100,8 @@ fun LabScreen(m: LabModel, startRole: (String) -> Unit, startVoice: () -> Unit, 
                     Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         val v = m.voice
                         Text(v.status, fontWeight = FontWeight.SemiBold, color = Mint)
-                        Text("Native Opus · 48 kHz mono · 20 ms · 24 kbps target", fontSize = 12.sp)
+                        Text("Native Opus · 48 kHz mono · 20 ms · ${v.bitrate / 1000} kbps target", fontSize = 12.sp)
+                        Text("Outgoing link: ${m.linkHealth}", fontSize = 12.sp)
                         Text("Codec check: ${v.codecSelfTest}", fontSize = 12.sp)
                         Text("Audio route", fontWeight = FontWeight.SemiBold)
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {

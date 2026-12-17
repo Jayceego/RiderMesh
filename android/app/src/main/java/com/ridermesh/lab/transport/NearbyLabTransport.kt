@@ -33,9 +33,14 @@ class NearbyLabTransport(
     private var approved = false
     private var linked = false
     private var attemptGeneration = 0L
-    private var inFlight = mutableSetOf<Long>()
+    private val inFlight = linkedMapOf<Long, Long>()
+    private var ageRefusals = 0L
+    private var capacityRefusals = 0L
+    override fun oldestPendingMs(): Long = inFlight.values.firstOrNull()?.let {
+        ((SystemClock.elapsedRealtimeNanos() - it) / 1_000_000L).coerceAtLeast(0L)
+    } ?: 0L
     private var peakInFlight = 0
-    override fun queueSummary(): String = "SDK in-flight=" + inFlight.size + "; peak=" + peakInFlight + "; capacity=80; inbound callback queue=" + queuedPayloads.get() + "; inbound callback drops=" + callbackDrops.get()
+    override fun queueSummary(): String = "SDK in-flight=" + inFlight.size + "; peak=" + peakInFlight + "; oldest pending=" + oldestPendingMs() + "ms; voice age refusals=" + ageRefusals + "; capacity refusals=" + capacityRefusals + "; capacity=80; inbound callback queue=" + queuedPayloads.get() + "; inbound callback drops=" + callbackDrops.get()
     private val strategy get() = if (pointToPoint) Strategy.P2P_POINT_TO_POINT else Strategy.P2P_CLUSTER
 
     private fun code(error: Throwable): Int? = (error as? ApiException)?.statusCode
@@ -121,7 +126,7 @@ class NearbyLabTransport(
             val id = update.payloadId
             if (status == PayloadTransferUpdate.Status.IN_PROGRESS) return
             dispatch {
-                if (peer == endpointId && inFlight.remove(id) && status != PayloadTransferUpdate.Status.SUCCESS) {
+                if (peer == endpointId && inFlight.remove(id) != null && status != PayloadTransferUpdate.Status.SUCCESS) {
                     events.sendFailure("SDK payload transfer failed (" + status + ")")
                 }
             }
@@ -214,15 +219,22 @@ class NearbyLabTransport(
     override fun disconnect(endpoint: String) { runCatching { client.disconnectFromEndpoint(endpoint) } }
 
     override fun send(endpoint: String, data: ByteArray): Boolean {
-        val limit = if (VoicePacket.hasMagic(data)) 8 else 80
-        if (closed || !linked || !approved || peer != endpoint || inFlight.size >= limit) return false
+        val isVoice = VoicePacket.hasMagic(data)
+        val limit = if (isVoice) 8 else 80
+        if (closed || !linked || !approved || peer != endpoint) return false
+        // Do not feed more live audio to a stalled reliable SDK queue.
+        // Pending bytes may still arrive late; this cannot retract them.
+        if (isVoice && oldestPendingMs() >= LinkPolicy.MAX_PENDING_MS) {
+            ageRefusals++; return false
+        }
+        if (inFlight.size >= limit) { capacityRefusals++; return false }
         return try {
             val payload = Payload.fromBytes(data)
-            inFlight.add(payload.id)
+            inFlight[payload.id] = SystemClock.elapsedRealtimeNanos()
             peakInFlight = maxOf(peakInFlight, inFlight.size)
             try {
                 client.sendPayload(endpoint, payload).addOnFailureListener(callbackExecutor) {
-                    if (!closed && inFlight.remove(payload.id)) events.sendFailure(describe("Send", it))
+                    if (!closed && inFlight.remove(payload.id) != null) events.sendFailure(describe("Send", it))
                 }
                 true
             } catch (e: Exception) {

@@ -11,6 +11,16 @@ internal class VoiceTiming(private val id: Long = SecureRandom().nextLong() or L
     private var expired = 0
     private var refused = 0
     private val rtts = ArrayList<Int>()
+    private var latestRtt = -1
+    private var latestEchoAt = Long.MIN_VALUE
+
+    /** -1 = unknown/not recent; -2 = pending or recent echo timed out. */
+    fun recentRttMs(now: Long): Int {
+        val pending = sent
+        if (pending != null && now - pending >= 1_000_000_000L) return -2
+        if (latestEchoAt == Long.MIN_VALUE || now - latestEchoAt > 3_000_000_000L) return -1
+        return latestRtt
+    }
 
     fun tick(now: Long, send: (ByteArray) -> Boolean) {
         val prior = sent
@@ -29,7 +39,11 @@ internal class VoiceTiming(private val id: Long = SecureRandom().nextLong() or L
         sent = null
         val delta = arrival - start
         if (delta >= TIMEOUT) expired++
-        else rtts.add(((delta + 999_999L) / 1_000_000L).toInt())
+        else {
+            latestRtt = ((delta + 999_999L) / 1_000_000L).toInt()
+            latestEchoAt = arrival
+            rtts.add(latestRtt)
+        }
         return true
     }
     fun summary(): String {
