@@ -60,6 +60,46 @@ class VoiceTest {
         assertEquals(8L, j.poll(660_000_000).packet!!.streamId)
         assertEquals(1, j.snapshot().late)
     }
+    @Test fun overflowCannotStrandPlayoutBehindFullBuffer() {
+        val j = VoiceJitter()
+        for (i in 1..4) j.offer(p(i), (i - 1) * 10_000_000L)
+        assertEquals(1, j.poll(60_000_000L).packet!!.sequence)
+        for (i in 5..11) j.offer(p(i), 61_000_000L + i * 1_000_000L)
+        assertEquals(8, j.snapshot().queued)
+        assertEquals(2, j.snapshot().overflow)
+        val resynced = j.poll(80_000_000L)
+        assertEquals(4, resynced.packet!!.sequence)
+        assertTrue(resynced.resetDecoder)
+        // Incoming and playout run at the same 50/s rate. The old cursor
+        // could stay behind a continuously overflowing queue forever.
+        for (i in 12..111) {
+            val t = 100_000_000L + (i - 12) * 20_000_000L
+            j.offer(p(i), t - 1_000_000L)
+            assertEquals(i - 7, j.poll(t).packet!!.sequence)
+        }
+        assertEquals(0, j.snapshot().missing)
+        assertEquals(2, j.snapshot().overflow)
+    }
+
+    @Test fun retiredAndAlreadyPlayedFramesCannotReplayAfterIdle() {
+        val j = VoiceJitter()
+        j.offer(p(7), 0)
+        val first = j.poll(60_000_000L)
+        assertEquals(7, first.packet!!.sequence)
+        assertTrue(first.resetDecoder)
+        j.poll(300_000_000L)  // idle rebuffer
+        j.offer(p(7), 320_000_000L)
+        assertEquals(1, j.snapshot().late)
+        j.offer(p(99), 330_000_000L)
+        val resumed = j.poll(390_000_000L)
+        assertEquals(99, resumed.packet!!.sequence)
+        assertTrue(resumed.resetDecoder)
+        j.offer(p(1, 8), 400_000_000L)
+        j.offer(p(100, 7), 401_000_000L)
+        assertEquals(2, j.snapshot().late)
+        assertTrue(j.poll(460_000_000L).resetDecoder)
+    }
+
     @Test fun pauseDoesNotCreateAnUnboundedLossCounter() {
         val j = VoiceJitter()
         j.offer(p(1), 0)

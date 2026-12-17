@@ -27,7 +27,7 @@ fun LabScreen(m: LabModel, startRole: (String) -> Unit, startVoice: () -> Unit, 
             Column(Modifier.fillMaxSize().systemBarsPadding().verticalScroll(rememberScrollState()).padding(20.dp),
                 verticalArrangement = Arrangement.spacedBy(16.dp)) {
                 Text("RiderMesh", fontSize = 32.sp, fontWeight = FontWeight.Bold, color = Mint)
-                Text("VOICE & CONNECTIVITY LAB  /  v0.0.5", fontSize = 12.sp, color = Color.LightGray)
+                Text("VOICE & CONNECTIVITY LAB  /  v0.0.5.1", fontSize = 12.sp, color = Color.LightGray)
                 Card(Modifier.fillMaxWidth()) {
                     Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(m.state, fontWeight = FontWeight.SemiBold, fontSize = 19.sp)
@@ -98,7 +98,8 @@ fun LabScreen(m: LabModel, startRole: (String) -> Unit, startVoice: () -> Unit, 
                     Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         val v = m.voice
                         Text(v.status, fontWeight = FontWeight.SemiBold, color = Mint)
-                        Text("Opus · 48 kHz mono · 20 ms · 24 kbps target", fontSize = 12.sp)
+                        Text("Native Opus · 48 kHz mono · 20 ms · 24 kbps target", fontSize = 12.sp)
+                        Text("Codec check: ${v.codecSelfTest}", fontSize = 12.sp)
                         Text("Connect both devices in point-to-point mode, then tap Start voice on each. Disconnect Bluetooth headsets; keep volume low.", fontSize = 12.sp)
                         Button(onClick = { if (m.voiceBusy) m.stopVoice() else startVoice() },
                             enabled = m.voiceBusy || (m.connectedPeer != null && m.foregroundActive && m.pointToPoint && !m.running),
@@ -118,6 +119,7 @@ fun LabScreen(m: LabModel, startRole: (String) -> Unit, startVoice: () -> Unit, 
                         Text("TX drops ${v.txDrops} · missing ${v.missing} · late ${v.late} · decode misses ${v.decodeMisses}", fontSize = 12.sp)
                         Text("Elapsed ${number(v.elapsedSeconds)} s · playback drops ${v.playbackDrops}", fontSize = 12.sp)
                         Text("Peak amplitude: mic ${v.micPeak} · remote ${v.remotePeak}", fontSize = 12.sp)
+                        Text("PLC ${v.concealed} · resets ${v.decoderResets} · max encode/decode ${v.maxEncodeUs}/${v.maxDecodeUs} µs", fontSize = 12.sp)
                         Text("Start with built-in microphone and speaker only. Full reports include codec, timing, routing, and loss counters; no audio is saved.", fontSize = 12.sp)
                     }
                 }

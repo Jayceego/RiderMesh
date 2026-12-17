@@ -82,6 +82,27 @@ class ProjectChecks(unittest.TestCase):
         native = ROOT/'android/app/src/test/java/com/ridermesh/lab/VoiceTest.kt'
         self.assertIn(data.hex(), native.read_text())
 
+    def test_native_opus_build_wiring(self):
+        app = ROOT/'android/app'
+        cmake = (app/'src/main/cpp/CMakeLists.txt').read_text()
+        bridge = (app/'src/main/cpp/ridermesh_opus.c').read_text()
+        gradle = (app/'build.gradle.kts').read_text()
+        audio = app/'src/main/java/com/ridermesh/lab/audio'
+        java = (audio/'NativeOpusBridge.java').read_text()
+        session = (audio/'VoiceSession.kt').read_text()
+        self.assertIn('opus-1.6.1.tar.gz', cmake)
+        self.assertIn('SHA256=6ffcb593207be92584df15b32466ed64bbec99109f007c82205f0194572411a1', cmake)
+        self.assertIn('target_link_libraries(ridermesh_opus PRIVATE opus)', cmake)
+        self.assertIn('externalNativeBuild', gradle)
+        self.assertIn('versionName = "0.0.5.1"', gradle)
+        self.assertIn('System.loadLibrary("ridermesh_opus")', java)
+        for name in ('version','createEncoder','createDecoder','encode','decode','resetDecoder','destroyEncoder','destroyDecoder'):
+            self.assertIn('NativeOpusBridge_'+name, bridge)
+        self.assertIn('NativeOpus.selfTest()', session)
+        self.assertNotIn('PlatformOpus.', session)
+        self.assertIn('opus_decode(dec_ptr(handle), packet == NULL ? NULL : encoded', bridge)
+        self.assertIn('overflowCannotStrandPlayoutBehindFullBuffer', (app/'src/test/java/com/ridermesh/lab/VoiceTest.kt').read_text())
+
     def test_native_tests_share_golden_vector_prefix(self):
         prefix = '524d4c3101000000fedcba987654321001020304'
         self.assertIn(prefix, (ROOT/'android/app/src/test/java/com/ridermesh/lab/ProbeTest.kt').read_text())

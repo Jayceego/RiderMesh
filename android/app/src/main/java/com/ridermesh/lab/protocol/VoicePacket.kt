@@ -32,7 +32,7 @@ data class VoicePacket(val streamId: Long, val sequence: Int, val opus: ByteArra
         }
 
         // Validate TOC channel flag and aggregate duration (2.5 ms units).
-        // Full bitstream validation remains the job of the platform Opus decoder.
+        // Full bitstream validation remains the job of the native Opus decoder.
         fun validOpus(data: ByteArray): Boolean {
             if (data.size !in 1..MAX_OPUS) return false
             val toc = data[0].toInt() and 255

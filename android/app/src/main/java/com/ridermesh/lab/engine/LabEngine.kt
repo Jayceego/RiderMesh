@@ -414,7 +414,7 @@ internal class LabEngine(
         return report()
     }
     fun report(): String = buildString {
-        appendLine("RiderMesh Connectivity Lab v0.0.5 / Android")
+        appendLine("RiderMesh Connectivity Lab v0.0.5.1 / Android")
         appendLine("Device: ${Build.MANUFACTURER} ${Build.MODEL}; Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})")
         appendLine("Wi-Fi Aware: $awareStatus"); appendLine(radioSummary.replace('·', '|')); appendLine("Radio blockers: " + if (radioBlockers.isEmpty()) "none" else radioBlockers.joinToString(" | ")); appendLine("State: " + state.replace('·', '|')); appendLine("Run: $runOutcome")
         appendLine("Probe planned duration: ${lastRunDuration ?: duration}s; observed elapsed: ${metrics.elapsed}s")
@@ -436,12 +436,14 @@ internal class LabEngine(
         val v = voiceStats
         appendLine("Voice: ${v.status}; muted=${v.muted}; elapsed=${v.elapsedSeconds}s")
         appendLine(v.codec)
+        appendLine("Native codec self-test: ${v.codecSelfTest}")
         appendLine(v.route); appendLine(v.effects)
         appendLine("Voice captured=${v.captured}; encoded=${v.encoded}; submitted=${v.submitted}; muted/suppressed=${v.mutedFrames}; capture drops=${v.captureDrops}; TX drops=${v.txDrops}")
         appendLine("Voice received=${v.received}; decoded=${v.decoded}; missing=${v.missing}; late=${v.late}; duplicate=${v.duplicates}; overflow=${v.overflow}; resync=${v.resync}; buffered=${v.queued}; rejected=${v.rejectedVoice}")
         appendLine("Voice decode misses=${v.decodeMisses}; playback drops=${v.playbackDrops}; AudioTrack underruns=${v.underruns}; max capture gap=${v.maxCaptureGapMs}ms; max playback gap=${v.maxPlaybackGapMs}ms")
         appendLine("PCM peak amplitudes (0..32768): local unmuted capture=${v.micPeak}; remote decoded=${v.remotePeak}")
-        appendLine("Jitter target 60ms; missing frames replaced with silence. Voice submission is not delivery confirmation. No audio recordings in reports.")
+        appendLine("PLC frames=${v.concealed}; decoder resets=${v.decoderResets}; max native encode=${v.maxEncodeUs}us; max native decode=${v.maxDecodeUs}us")
+        appendLine("Jitter target 60ms; max 3 consecutive PLC frames, then silence. Decode misses indicate rejected/failed decode, not async deadline mismatch. Voice submission is not delivery confirmation. No audio recordings in reports.")
         appendLine("--- Event log (newest first) ---")
         logLines.forEach { appendLine(it.replace('·', '|')) }
     }

@@ -6,12 +6,25 @@ plugins {
 android {
     namespace = "com.ridermesh.lab"
     compileSdk = 35
+    ndkVersion = "27.3.13750724"
     defaultConfig {
         applicationId = "com.ridermesh.lab"
         minSdk = 28
         targetSdk = 35
-        versionCode = 5
-        versionName = "0.0.5"
+        versionCode = 6
+        versionName = "0.0.5.1"
+        ndk { abiFilters += listOf("arm64-v8a", "x86_64") }
+        externalNativeBuild {
+            cmake {
+                arguments += "-DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON"
+            }
+        }
+    }
+    externalNativeBuild {
+        cmake {
+            path = file("src/main/cpp/CMakeLists.txt")
+            version = "3.31.5"
+        }
     }
     buildFeatures { compose = true }
     compileOptions {
