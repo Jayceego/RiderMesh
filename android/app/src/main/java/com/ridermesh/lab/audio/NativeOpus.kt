@@ -41,9 +41,9 @@ internal object NativeOpus {
         catch (e: LinkageError) { throw IllegalStateException("Native Opus decoder unavailable", e) }
         init { check(handle != 0L) { "Cannot initialize native Opus decoder" } }
         // Null packet is real Opus packet-loss concealment.
-        fun decode(packet: ByteArray?, output: ShortArray): Int {
+        fun decode(packet: ByteArray?, output: ShortArray, fec: Boolean = false): Int {
             check(handle != 0L && output.size == FRAME_SAMPLES)
-            return NativeOpusBridge.decode(handle, packet, output)
+            return NativeOpusBridge.decode(handle, packet, output, fec)
         }
         fun reset() {
             check(handle != 0L)
@@ -78,8 +78,12 @@ internal object NativeOpus {
                 }
                 check(peak > 100) { "Local Opus loopback returned silence" }
                 check(dec.decode(null, output) == FRAME_SAMPLES) { "Local Opus PLC self-test failed" }
+                enc.encode(samples) // simulate a lost frame
+                val next = enc.encode(samples)
+                check(dec.decode(next, output, true) == FRAME_SAMPLES) { "Opus loss recovery test failed" }
+                check(dec.decode(next, output) == FRAME_SAMPLES) { "Opus lookahead replay failed" }
                 dec.reset()
-                return "$version: loopback 12/12; PLC 1/1; peak=$peak"
+                return "$version: loopback 12/12; PLC 1/1; FEC path OK; peak=$peak"
             } finally { dec.close() }
         } finally { enc.close() }
     }

@@ -29,7 +29,8 @@ JNIEXPORT jlong JNICALL Java_com_ridermesh_lab_audio_NativeOpusBridge_createEnco
     if (opus_encoder_ctl(enc, OPUS_SET_BITRATE(BITRATE)) != OPUS_OK ||
         opus_encoder_ctl(enc, OPUS_SET_COMPLEXITY(5)) != OPUS_OK ||
         opus_encoder_ctl(enc, OPUS_SET_DTX(0)) != OPUS_OK ||
-        opus_encoder_ctl(enc, OPUS_SET_INBAND_FEC(0)) != OPUS_OK) {
+        opus_encoder_ctl(enc, OPUS_SET_PACKET_LOSS_PERC(10)) != OPUS_OK ||
+        opus_encoder_ctl(enc, OPUS_SET_INBAND_FEC(1)) != OPUS_OK) {
         opus_encoder_destroy(enc);
         return 0;
     }
@@ -66,7 +67,7 @@ JNIEXPORT jint JNICALL Java_com_ridermesh_lab_audio_NativeOpusBridge_encode
     return n;
 }
 JNIEXPORT jint JNICALL Java_com_ridermesh_lab_audio_NativeOpusBridge_decode
-  (JNIEnv *env, jclass cls, jlong handle, jbyteArray packet, jshortArray pcm) {
+  (JNIEnv *env, jclass cls, jlong handle, jbyteArray packet, jshortArray pcm, jboolean fec) {
     (void)cls;
     if (handle == 0 || pcm == NULL || (*env)->GetArrayLength(env, pcm) != FRAME) return OPUS_BAD_ARG;
     unsigned char encoded[MAX_PACKET];
@@ -81,7 +82,7 @@ JNIEXPORT jint JNICALL Java_com_ridermesh_lab_audio_NativeOpusBridge_decode
         if (opus_packet_get_nb_channels(encoded) != 1 ||
             opus_packet_get_nb_samples(encoded, len, RATE) != FRAME) return OPUS_INVALID_PACKET;
     }
-    int n = opus_decode(dec_ptr(handle), packet == NULL ? NULL : encoded, len, audio, FRAME, 0);
+    int n = opus_decode(dec_ptr(handle), packet == NULL ? NULL : encoded, len, audio, FRAME, (fec && packet != NULL) ? 1 : 0);
     if (n == FRAME) {
         jshort raw[FRAME];
         for (int i = 0; i < FRAME; ++i) raw[i] = (jshort)audio[i];

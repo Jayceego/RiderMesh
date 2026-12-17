@@ -8,9 +8,15 @@ import java.util.TreeMap
  */
 internal class VoiceJitter {
     data class Snapshot(val queued: Int, val accepted: Int, val late: Int, val duplicates: Int,
-                        val overflow: Int, val missing: Int, val resync: Int)
-    data class Frame(val packet: VoicePacket?, val missing: Boolean = false, val resetDecoder: Boolean = false)
-    private val frames = TreeMap<Int, VoicePacket>()
+                        val overflow: Int, val missing: Int, val resync: Int,
+                        val targetMs: Int, val peakTargetMs: Int, val jitterMs: Int, val maxGapMs: Int,
+                        val waitP95: Int, val peakWaitMs: Int, val quality: String)
+    data class Frame(val packet: VoicePacket?, val missing: Boolean = false, val resetDecoder: Boolean = false,
+                     val following: VoicePacket? = null, val samples: Int = 960)
+    private data class Entry(val packet: VoicePacket, val time: Long)
+    private val frames = TreeMap<Int, Entry>()
+    private val policy = PlayoutPolicy()
+    private var overflowSincePoll = false
     private val retired = LinkedHashSet<Long>()
     private var stream: Long? = null
     private var expected: Long? = null
@@ -31,6 +37,8 @@ internal class VoiceJitter {
             stream?.let { retired.add(it) }
             while (retired.size > 32) retired.remove(retired.first())
             stream = packet.streamId
+            policy.resetStream()
+            overflowSincePoll = false
             floor = 1
             clearForRebuffer()
         }
@@ -45,15 +53,18 @@ internal class VoiceJitter {
             resync++
         }
         if (bufferingSince == null && expected == null) bufferingSince = now
-        frames[packet.sequence] = packet
+        policy.arrival(seq, now)
+        frames[packet.sequence] = Entry(packet, now)
         lastArrival = now
         accepted++
         var evicted = false
-        while (frames.size > MAX_FRAMES || (frames.lastKey().toLong() - frames.firstKey() >= MAX_FRAMES)) {
+        val capacity = MAX_FRAMES + (policy.targetMs() - 60) / 20
+        while (frames.size > capacity || (frames.lastKey().toLong() - frames.firstKey() >= capacity)) {
             val dropped = frames.pollFirstEntry()
             floor = maxOf(floor, dropped.key.toLong() + 1)
             overflow++
             evicted = true
+            overflowSincePoll = true
         }
         // IMPORTANT: if overflow evicted the expected frame, advance NOW.
         // The old ">= MAX_FRAMES" gap check could leave the cursor permanently
@@ -74,7 +85,8 @@ internal class VoiceJitter {
         }
         if (expected == null) {
             val since = bufferingSince ?: return Frame(null)
-            if (now - since < TARGET_NS || frames.isEmpty()) return Frame(null)
+            if (now - since < policy.targetMs() * 1_000_000L || frames.isEmpty()) return Frame(null)
+            policy.beginPlayout()
             expected = frames.firstKey().toLong()
             bufferingSince = null
         }
@@ -82,14 +94,20 @@ internal class VoiceJitter {
         if (seq > Int.MAX_VALUE) { clearForRebuffer(); return Frame(null) }
         expected = seq + 1L
         floor = maxOf(floor, seq + 1L)
-        val packet = frames.remove(seq.toInt())
-        if (packet == null) {
+        val entry = frames.remove(seq.toInt())
+        policy.slot(entry == null || overflowSincePoll)
+        overflowSincePoll = false
+        if (entry == null) {
             missing++
-            return Frame(null, missing = true)
+            if (now - lastArrival <= 120_000_000L) policy.stress(now)
+            // Peek only. Next slot still decodes its own packet normally.
+            return Frame(null, missing = true, following = frames[(seq + 1).toInt()]?.packet,
+                samples = policy.nextSamples())
         }
+        policy.played(now - entry.time)
         val reset = resetPending
         resetPending = false
-        return Frame(packet, resetDecoder = reset)
+        return Frame(entry.packet, resetDecoder = reset, samples = policy.nextSamples())
     }
 
     @Synchronized fun skipForLatePlayback(now: Long) {
@@ -105,10 +123,11 @@ internal class VoiceJitter {
     }
 
     @Synchronized fun rejectLate() { late++ }
-    @Synchronized fun snapshot() = Snapshot(frames.size, accepted, late, duplicate, overflow, missing, resync)
+    @Synchronized fun snapshot(now: Long = lastArrival) = Snapshot(frames.size, accepted, late, duplicate, overflow, missing, resync,
+        policy.targetMs(), policy.peakMs(), policy.jitterMs(), policy.maxGapMs(), policy.waitP95(),
+        policy.peakWaitMs(), policy.quality(now))
 
     companion object {
-        const val TARGET_NS = 60_000_000L
         const val MAX_FRAMES = 8
         private const val IDLE_NS = 240_000_000L
     }

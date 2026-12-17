@@ -34,7 +34,10 @@ data class VoiceSnapshot(
     val maxCaptureGapMs: Int = 0, val maxPlaybackGapMs: Int = 0,
     val rejectedVoice: Int = 0, val micPeak: Int = 0, val remotePeak: Int = 0,
     val codecSelfTest: String = "Not run", val concealed: Int = 0,
-    val decoderResets: Int = 0, val maxEncodeUs: Int = 0, val maxDecodeUs: Int = 0
+    val decoderResets: Int = 0, val maxEncodeUs: Int = 0, val maxDecodeUs: Int = 0,
+    val quality: String = "Waiting", val targetMs: Int = 60, val peakTargetMs: Int = 60,
+    val jitterMs: Int = 0, val arrivalGapMs: Int = 0, val waitP95: Int = -1, val peakWaitMs: Int = 0,
+    val fecAttempts: Int = 0, val helmet: Boolean = false, val fieldTag: String = "Indoor"
 )
 
 /** Voice workers own audio resources; the networking worker never performs codec
@@ -43,6 +46,7 @@ data class VoiceSnapshot(
  */
 internal class VoiceSession(
     private val context: Context,
+    private val helmet: Boolean, private val fieldTag: String,
     private val send: (VoiceSession, ByteArray, Long, Int) -> Unit,
     private val finished: (VoiceSession, String) -> Unit
 ) {
@@ -72,6 +76,7 @@ internal class VoiceSession(
     private val micPeak = AtomicInteger()
     private val remotePeak = AtomicInteger()
     private val codecSelfTest = AtomicReference("Not run")
+    private val fecAttempts = AtomicInteger()
     private val concealed = AtomicInteger()
     private val decoderResets = AtomicInteger()
     private val maxEncodeUs = AtomicInteger()
@@ -95,13 +100,13 @@ internal class VoiceSession(
     fun recordSubmitted() { submitted.incrementAndGet() }
     fun recordTxDrop() { txDrops.incrementAndGet() }
     fun receive(packet: VoicePacket, arrival: Long) {
-        if (alive.get()) {
+        if (alive.get() && status.get() == "Voice active") {
             if (now() - arrival > TX_MAX_AGE_NS) jitter.rejectLate()
             else jitter.offer(packet, arrival)
         }
     }
     fun snapshot() : VoiceSnapshot {
-        val j = jitter.snapshot()
+        val j = jitter.snapshot(now())
         return VoiceSnapshot(status.get(), muteEpoch.get() and 1 != 0,
             ((ended.takeIf { it != 0L } ?: now()) - start).coerceAtLeast(0L) / 1e9,
             codecs.get(), route.get(), effects.get(), captured.get(), encoded.get(), submitted.get(),
@@ -110,7 +115,10 @@ internal class VoiceSession(
             decodeMisses.get(), playbackDrops.get(), underruns.get(), maxCaptureGap.get(), maxPlaybackGap.get(),
             micPeak = micPeak.get(), remotePeak = remotePeak.get(),
             codecSelfTest = codecSelfTest.get(), concealed = concealed.get(),
-            decoderResets = decoderResets.get(), maxEncodeUs = maxEncodeUs.get(), maxDecodeUs = maxDecodeUs.get())
+            decoderResets = decoderResets.get(), maxEncodeUs = maxEncodeUs.get(), maxDecodeUs = maxDecodeUs.get(),
+            quality = j.quality, targetMs = j.targetMs, peakTargetMs = j.peakTargetMs,
+            jitterMs = j.jitterMs, arrivalGapMs = j.maxGapMs, waitP95 = j.waitP95,
+            peakWaitMs = j.peakWaitMs, fecAttempts = fecAttempts.get(), helmet = helmet, fieldTag = fieldTag)
     }
 
     @SuppressLint("MissingPermission")
@@ -122,6 +130,7 @@ internal class VoiceSession(
         var oldSpeaker = false
         var oldDevice: AudioDeviceInfo? = null
         var routeChanged = false
+        var headset: HelmetRoute? = null
         var record: AudioRecord? = null
         var track: AudioTrack? = null
         var encoder: NativeOpus.Encoder? = null
@@ -157,7 +166,15 @@ internal class VoiceSession(
             oldSpeaker = audio.isSpeakerphoneOn
             if (Build.VERSION.SDK_INT >= 31) oldDevice = audio.communicationDevice
             audio.mode = AudioManager.MODE_IN_COMMUNICATION
-            if (Build.VERSION.SDK_INT >= 31) {
+            if (helmet) {
+                check(Build.VERSION.SDK_INT >= 31) { "Helmet mode requires Android 12+" }
+                status.set("Connecting to helmet…")
+                val selected = HelmetRoute(audio)
+                headset = selected
+                selected.select()
+                routeChanged = true
+                selected.awaitSelection { alive.get() }
+            } else if (Build.VERSION.SDK_INT >= 31) {
                 val speaker = audio.availableCommunicationDevices.firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER }
                     ?: error("Built-in speaker route unavailable")
                 check(audio.setCommunicationDevice(speaker)) { "Cannot select built-in speaker" }
@@ -190,13 +207,21 @@ internal class VoiceSession(
             check(player.state == AudioTrack.STATE_INITIALIZED) { "Speaker failed to initialize" }
             val enc = NativeOpus.Encoder(); encoder = enc
             val dec = NativeOpus.Decoder(); decoder = dec
-            codecs.set("Native ${NativeOpus.version()} / 48 kHz mono / 20 ms / 24 kbps target; synchronous encode/decode; PLC")
+            codecs.set("Native ${NativeOpus.version()} / 48 kHz mono / 20 ms / 24 kbps target; synchronous encode/decode; in-band FEC + PLC")
             check(alive.get()) { "Voice stopped before capture" }
             rec.startRecording()
             check(rec.recordingState == AudioRecord.RECORDSTATE_RECORDING) { "Microphone not recording; check permission and privacy switch" }
             player.play()
             check(player.playState == AudioTrack.PLAYSTATE_PLAYING) { "AudioTrack did not start" }
             check(alive.get()) { "Voice stopped during setup" }
+            if (headset != null) {
+                status.set("Checking helmet microphone and speaker…")
+                headset.confirm(rec, player, { alive.get() }) {
+                    stop("Helmet route changed. Reconnect the headset and restart voice.")
+                }
+                route.set("Helmet microphone and speaker verified")
+            }
+            check(alive.get()) { "Voice stopped before activation" }
             status.set("Voice active")
             val capture = Thread({
                 try { captureLoop(rec, enc) }
@@ -204,13 +229,18 @@ internal class VoiceSession(
             }, "RiderMesh-VoiceCapture")
             captureThread = capture
             capture.start()
-            playbackLoop(rec, player, dec)
+            playbackLoop(rec, player, dec, headset)
         } catch (e: Exception) {
             if (alive.get()) stop("Audio startup/playback error: ${e.javaClass.simpleName}: ${e.message}")
         } finally {
             alive.set(false)
             // Capture uses nonblocking reads and synchronous libopus. Stop it
             // before releasing its codec. This join never blocks the SDK worker.
+            headset?.release()
+            if (helmet) {
+                runCatching { track?.pause() }
+                runCatching { track?.flush() }
+            }
             runCatching { record?.stop() }
             captureThread?.let { thread ->
                 var interrupted = false
@@ -219,6 +249,9 @@ internal class VoiceSession(
                 }
                 if (interrupted) Thread.currentThread().interrupt()
             }
+            // Discard queued samples on stop, including a lost headset route.
+            runCatching { track?.pause() }
+            runCatching { track?.flush() }
             runCatching { track?.stop() }; runCatching { track?.release() }
             runCatching { aec?.release() }; runCatching { ns?.release() }
             runCatching { record?.release() }; runCatching { encoder?.close() }; runCatching { decoder?.close() }
@@ -293,7 +326,8 @@ internal class VoiceSession(
         }
     }
 
-    private fun playbackLoop(record: AudioRecord, track: AudioTrack, decoder: NativeOpus.Decoder) {
+    private fun playbackLoop(record: AudioRecord, track: AudioTrack, decoder: NativeOpus.Decoder, headset: HelmetRoute?) {
+        val adjusted = ShortArray(NativeOpus.FRAME_SAMPLES + PlayoutPolicy.STEP)
         val silence = ShortArray(NativeOpus.FRAME_SAMPLES)
         val output = ShortArray(NativeOpus.FRAME_SAMPLES)
         var next = now()
@@ -308,16 +342,21 @@ internal class VoiceSession(
             lossRun = 0
             hasDecoded = false
         }
-        fun decode(packet: ByteArray?): Boolean {
+        fun decode(packet: ByteArray?, fec: Boolean = false): Boolean {
             val begun = now()
-            val n = decoder.decode(packet, output)
+            val n = decoder.decode(packet, output, fec)
             maxMicros(maxDecodeUs, now() - begun)
             return n == output.size
         }
-        fun conceal(): ShortArray {
+        fun conceal(following: VoicePacket? = null): ShortArray {
             lossRun++
             // Avoid extended synthesized speech after a peer mutes or stops.
             // PLC covers at most 3 missing 20ms frames; longer gaps use silence.
+            if (hasDecoded && lossRun <= 3 && following != null) {
+                fecAttempts.incrementAndGet()
+                // libopus performs PLC if this packet has no in-band redundancy.
+                if (decode(following.opus, true)) return output
+            }
             if (hasDecoded && lossRun <= 3 && decode(null)) {
                 concealed.incrementAndGet()
                 return output
@@ -342,15 +381,16 @@ internal class VoiceSession(
                 // Don't execute multiple old output slots back-to-back.
                 next = t
             }
-            next += FRAME_NS
             if (t >= nextRouteCheck) {
-                nextRouteCheck = t + 1_000_000_000L
+                headset?.verify(record, track)
+                nextRouteCheck = t + if (helmet) 250_000_000L else 1_000_000_000L
                 fun device(d: AudioDeviceInfo?) = d?.let { "${it.productName} (type ${it.type})" } ?: "unknown"
-                route.set("Input: ${device(record.routedDevice)}; output: ${device(track.routedDevice)}")
+                route.set((if (helmet) "Helmet verified · " else "") + "Input: ${device(record.routedDevice)}; output: ${device(track.routedDevice)}")
                 underruns.set(track.underrunCount)
             }
 
             val frame = jitter.poll(t)
+            next += frame.samples * 1_000_000_000L / NativeOpus.SAMPLE_RATE
             val packet = frame.packet
             // Decoding is synchronous: one input frame, one 960-sample output.
             // No MediaCodec presentation timestamp or dequeue deadline to match.
@@ -369,21 +409,26 @@ internal class VoiceSession(
                     check(consecutiveDecodeMisses < 50) { "50 consecutive invalid Opus payloads" }
                     conceal()
                 }
-            } else if (frame.missing) conceal() else {
+            } else if (frame.missing) conceal(frame.following) else {
                 if (hasDecoded) resetCodec()
                 silence
             }
 
             var offset = 0
+            val size = frame.samples
+            val playable = if (size == pcm.size) pcm else {
+                PlayoutPolicy.resize(pcm, adjusted, size)
+                adjusted
+            }
             // Short-array write, length measured in samples. Bound queued audio.
-            while (offset < pcm.size && alive.get()) {
-                val n = track.write(pcm, offset, pcm.size - offset, AudioTrack.WRITE_NON_BLOCKING)
+            while (offset < size && alive.get()) {
+                val n = track.write(playable, offset, size - offset, AudioTrack.WRITE_NON_BLOCKING)
                 if (n < 0) error("AudioTrack write failed: $n")
                 offset += n
-                if (offset >= pcm.size || now() >= next) break
+                if (offset >= size || now() >= next) break
                 if (n == 0) LockSupport.parkNanos(1_000_000L)
             }
-            if (offset < pcm.size && alive.get()) playbackDrops.incrementAndGet()
+            if (offset < size && alive.get()) playbackDrops.incrementAndGet()
         }
     }
 

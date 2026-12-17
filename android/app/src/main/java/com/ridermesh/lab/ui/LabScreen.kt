@@ -27,7 +27,7 @@ fun LabScreen(m: LabModel, startRole: (String) -> Unit, startVoice: () -> Unit, 
             Column(Modifier.fillMaxSize().systemBarsPadding().verticalScroll(rememberScrollState()).padding(20.dp),
                 verticalArrangement = Arrangement.spacedBy(16.dp)) {
                 Text("RiderMesh", fontSize = 32.sp, fontWeight = FontWeight.Bold, color = Mint)
-                Text("VOICE & CONNECTIVITY LAB  /  v0.0.5.1", fontSize = 12.sp, color = Color.LightGray)
+                Text("VOICE & CONNECTIVITY LAB  /  v0.0.6", fontSize = 12.sp, color = Color.LightGray)
                 Card(Modifier.fillMaxWidth()) {
                     Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(m.state, fontWeight = FontWeight.SemiBold, fontSize = 19.sp)
@@ -100,7 +100,27 @@ fun LabScreen(m: LabModel, startRole: (String) -> Unit, startVoice: () -> Unit, 
                         Text(v.status, fontWeight = FontWeight.SemiBold, color = Mint)
                         Text("Native Opus · 48 kHz mono · 20 ms · 24 kbps target", fontSize = 12.sp)
                         Text("Codec check: ${v.codecSelfTest}", fontSize = 12.sp)
-                        Text("Connect both devices in point-to-point mode, then tap Start voice on each. Disconnect Bluetooth headsets; keep volume low.", fontSize = 12.sp)
+                        Text("Audio route", fontWeight = FontWeight.SemiBold)
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            FilterChip(selected = !m.helmet, onClick = { m.changeHelmet(false) },
+                                enabled = !m.voiceBusy, label = { Text("Phone") })
+                            FilterChip(selected = m.helmet, onClick = { m.changeHelmet(true) },
+                                enabled = !m.voiceBusy && android.os.Build.VERSION.SDK_INT >= 31,
+                                label = { Text("Helmet") })
+                        }
+                        Text(if (m.helmet) "Connect one Bluetooth headset with calls enabled. Voice stops on route loss."
+                            else "Phone speaker selected. Keep volume low. Helmet mode requires Android 12+.",
+                            fontSize = 12.sp)
+                        Text("Test location · manual label", fontWeight = FontWeight.SemiBold)
+                        listOf("Indoor", "Wall", "10 m", "25 m", "50 m", "100 m").chunked(3).forEach { group ->
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                group.forEach { tag ->
+                                    FilterChip(selected = m.fieldTag == tag, onClick = { m.changeTag(tag) },
+                                        enabled = !m.voiceBusy, label = { Text(tag, fontSize = 12.sp) })
+                                }
+                            }
+                        }
+                        Text("Use point-to-point mode and start voice on both devices.", fontSize = 12.sp)
                         Button(onClick = { if (m.voiceBusy) m.stopVoice() else startVoice() },
                             enabled = m.voiceBusy || (m.connectedPeer != null && m.foregroundActive && m.pointToPoint && !m.running),
                             modifier = Modifier.fillMaxWidth()) {
@@ -113,14 +133,28 @@ fun LabScreen(m: LabModel, startRole: (String) -> Unit, startVoice: () -> Unit, 
                             }
                             Text(if (v.muted) "Transmit muted · microphone stays initialized" else "Microphone live when voice is active", fontSize = 12.sp)
                         }
+                        if (m.voiceBusy || v.captured > 0) {
+                            Text((if (m.voiceBusy) "Incoming audio" else "Last test · ${v.fieldTag}") + " · " + v.quality,
+                                fontWeight = FontWeight.Bold,
+                                color = when(v.quality) {
+                                    "Steady" -> Mint
+                                    "Interrupted" -> Color(0xFFFF968F)
+                                    "Variable" -> Color(0xFFFFC487)
+                                    else -> Color.LightGray
+                                })
+                            Text("Buffer target ${v.targetMs} ms · arrival variation ${v.jitterMs} ms", fontSize = 13.sp)
+                            if (v.waitP95 >= 0) Text("Receiver queue p95 ${if (v.waitP95 == 250) "250+" else v.waitP95.toString()} ms", fontSize = 12.sp)
+                            Text(m.timing, fontSize = 12.sp)
+                            Text("Network round trip excludes microphone and speaker delay.", fontSize = 12.sp)
+                        }
                         Text(v.route, fontSize = 12.sp)
                         Text(v.effects, fontSize = 12.sp)
                         Text("Sent ${v.submitted} · received ${v.received} · decoded ${v.decoded}", color = Mint)
                         Text("TX drops ${v.txDrops} · missing ${v.missing} · late ${v.late} · decode misses ${v.decodeMisses}", fontSize = 12.sp)
                         Text("Elapsed ${number(v.elapsedSeconds)} s · playback drops ${v.playbackDrops}", fontSize = 12.sp)
                         Text("Peak amplitude: mic ${v.micPeak} · remote ${v.remotePeak}", fontSize = 12.sp)
-                        Text("PLC ${v.concealed} · resets ${v.decoderResets} · max encode/decode ${v.maxEncodeUs}/${v.maxDecodeUs} µs", fontSize = 12.sp)
-                        Text("Start with built-in microphone and speaker only. Full reports include codec, timing, routing, and loss counters; no audio is saved.", fontSize = 12.sp)
+                        Text("FEC attempts ${v.fecAttempts} · PLC ${v.concealed} · resets ${v.decoderResets} · max encode/decode ${v.maxEncodeUs}/${v.maxDecodeUs} µs", fontSize = 12.sp)
+                        Text("Stop voice on both phones to save separate reports for this location. No audio is saved.", fontSize = 12.sp)
                     }
                 }
                 HorizontalDivider()

@@ -8,7 +8,7 @@ final class NativeOpusBridge {
     static native long createEncoder();
     static native long createDecoder();
     static native int encode(long handle, short[] pcm, byte[] packet);
-    static native int decode(long handle, byte[] packet, short[] pcm);
+    static native int decode(long handle, byte[] packet, short[] pcm, boolean fec);
     static native int resetDecoder(long handle);
     static native void destroyEncoder(long handle);
     static native void destroyDecoder(long handle);

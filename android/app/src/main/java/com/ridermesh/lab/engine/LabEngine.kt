@@ -33,6 +33,15 @@ internal class LabEngine(
     private var transport: LabTransport? = null
     private var voice: VoiceSession? = null
     private var voiceStats = VoiceSnapshot()
+    private var helmet = false
+    private var fieldTag = "Indoor"
+    private var timing: VoiceTiming? = null
+    fun changeHelmet(value: Boolean) {
+        if (voice == null && (!value || Build.VERSION.SDK_INT >= 31)) helmet = value
+    }
+    fun changeTag(value: String) {
+        if (voice == null && value in listOf("Indoor", "Wall", "10 m", "25 m", "50 m", "100 m")) fieldTag = value
+    }
     private var voiceRejected = 0
     private var voiceArchive: String? = null
     private val outboundVoiceQueue = AtomicInteger()
@@ -41,6 +50,10 @@ internal class LabEngine(
         override fun run() {
             val active = voice ?: return
             voiceStats = active.snapshot().copy(rejectedVoice = voiceRejected)
+            val peer = connectedPeer
+            if (voiceStats.status == "Voice active" && peer != null && peer.id == approvedId) {
+                timing?.tick(now()) { bytes -> transport?.send(peer.id, bytes) == true }
+            }
             publish()
             val t = now()
             if (t - lastSave >= 5_000_000_000L) { lastSave = t; saveReport() }
@@ -111,6 +124,7 @@ internal class LabEngine(
             running = running, duration = duration, incoming = incoming,
             echoSkipped = echoSkipped, sendErrors = sendErrors, malformed = malformed,
             runOutcome = runOutcome, logLines = logLines, deviceName = deviceName,
+            helmet = helmet, fieldTag = fieldTag, timing = timing?.summary().orEmpty(),
             awareStatus = awareStatus, voiceBusy = voice != null, voice = voiceStats
         ))
     }
@@ -247,7 +261,10 @@ internal class LabEngine(
         run?.recordCallbackQueue(handled - arrivalNanos)
         val packet = ProbePacket.decode(data)
         if (packet == null) { malformed++; return }
-        if (packet.echo) run?.receive(packet, arrivalNanos)
+        if (packet.echo) {
+            if (voice == null || timing?.receive(packet, arrivalNanos) != true)
+                run?.receive(packet, arrivalNanos)
+        }
         else {
             incoming++
             if (transport?.send(endpoint, packet.copy(echo = true).encode()) != true) echoSkipped++
@@ -304,7 +321,8 @@ internal class LabEngine(
             return
         }
         voiceRejected = 0
-        val session = VoiceSession(app, ::queueVoice, { sender, reason ->
+        timing = VoiceTiming()
+        val session = VoiceSession(app, helmet, fieldTag, ::queueVoice, { sender, reason ->
             handler.post { voiceEnded(sender, reason) }
         })
         voice = session
@@ -313,7 +331,7 @@ internal class LabEngine(
         // use the recognized probe-* filename but contain their own voice section.
         voiceArchive = "probe-" + System.currentTimeMillis() + "-" +
             java.lang.Long.toHexString(SystemClock.elapsedRealtimeNanos()) + ".txt"
-        note("Voice start requested locally")
+        note("Voice start requested locally · $fieldTag · helmet=$helmet")
         saveReport()
         session.start()
         handler.removeCallbacks(voiceRefresh)
@@ -395,7 +413,7 @@ internal class LabEngine(
     }
     fun clearCounters() {
         if (running || voice != null) return
-        voiceStats = VoiceSnapshot(); voiceRejected = 0
+        voiceStats = VoiceSnapshot(); voiceRejected = 0; timing = null
         metrics = Snapshot(); incoming = 0; echoSkipped = 0; sendErrors = 0; malformed = 0
         runOutcome = "Not started"; lastRunDuration = null; lastRunRate = null; lastRunStrategy = null
         logLines = emptyList()
@@ -414,7 +432,7 @@ internal class LabEngine(
         return report()
     }
     fun report(): String = buildString {
-        appendLine("RiderMesh Connectivity Lab v0.0.5.1 / Android")
+        appendLine("RiderMesh Connectivity Lab v0.0.6 / Android")
         appendLine("Device: ${Build.MANUFACTURER} ${Build.MODEL}; Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})")
         appendLine("Wi-Fi Aware: $awareStatus"); appendLine(radioSummary.replace('·', '|')); appendLine("Radio blockers: " + if (radioBlockers.isEmpty()) "none" else radioBlockers.joinToString(" | ")); appendLine("State: " + state.replace('·', '|')); appendLine("Run: $runOutcome")
         appendLine("Probe planned duration: ${lastRunDuration ?: duration}s; observed elapsed: ${metrics.elapsed}s")
@@ -443,7 +461,11 @@ internal class LabEngine(
         appendLine("Voice decode misses=${v.decodeMisses}; playback drops=${v.playbackDrops}; AudioTrack underruns=${v.underruns}; max capture gap=${v.maxCaptureGapMs}ms; max playback gap=${v.maxPlaybackGapMs}ms")
         appendLine("PCM peak amplitudes (0..32768): local unmuted capture=${v.micPeak}; remote decoded=${v.remotePeak}")
         appendLine("PLC frames=${v.concealed}; decoder resets=${v.decoderResets}; max native encode=${v.maxEncodeUs}us; max native decode=${v.maxDecodeUs}us")
-        appendLine("Jitter target 60ms; max 3 consecutive PLC frames, then silence. Decode misses indicate rejected/failed decode, not async deadline mismatch. Voice submission is not delivery confirmation. No audio recordings in reports.")
+        appendLine("Test label (manual): ${v.fieldTag} | helmet requested=${v.helmet} | recent receive quality=${v.quality}")
+        appendLine("Adaptive target=${v.targetMs}ms; peak target=${v.peakTargetMs}ms; recent arrival variation=${v.jitterMs}ms; max short-sequence arrival gap=${v.arrivalGapMs}ms")
+        appendLine("Receiver queue wait p95=${v.waitP95}ms (-1=no sample, 250=250+); peak=${v.peakWaitMs}ms; FEC attempts=${v.fecAttempts} (may use PLC)")
+        timing?.let { appendLine(it.summary()) }
+        appendLine("RTT and receiver queue wait do not measure mouth-to-ear latency. Mute can cause gaps. Reports contain no audio.")
         appendLine("--- Event log (newest first) ---")
         logLines.forEach { appendLine(it.replace('·', '|')) }
     }

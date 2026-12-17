@@ -94,7 +94,7 @@ class ProjectChecks(unittest.TestCase):
         self.assertIn('SHA256=6ffcb593207be92584df15b32466ed64bbec99109f007c82205f0194572411a1', cmake)
         self.assertIn('target_link_libraries(ridermesh_opus PRIVATE opus)', cmake)
         self.assertIn('externalNativeBuild', gradle)
-        self.assertIn('versionName = "0.0.5.1"', gradle)
+        self.assertIn('versionName = "0.0.6"', gradle)
         self.assertIn('System.loadLibrary("ridermesh_opus")', java)
         for name in ('version','createEncoder','createDecoder','encode','decode','resetDecoder','destroyEncoder','destroyDecoder'):
             self.assertIn('NativeOpusBridge_'+name, bridge)
@@ -102,6 +102,26 @@ class ProjectChecks(unittest.TestCase):
         self.assertNotIn('PlatformOpus.', session)
         self.assertIn('opus_decode(dec_ptr(handle), packet == NULL ? NULL : encoded', bridge)
         self.assertIn('overflowCannotStrandPlayoutBehindFullBuffer', (app/'src/test/java/com/ridermesh/lab/VoiceTest.kt').read_text())
+
+    def test_helmet_route_and_loss_recovery(self):
+        app = ROOT/'android/app/src/main'
+        audio = app/'java/com/ridermesh/lab/audio'
+        route = (audio/'HelmetRoute.kt').read_text()
+        voice = (audio/'VoiceSession.kt').read_text()
+        for check in ('TYPE_BLUETOOTH_SCO','TYPE_BLE_HEADSET','input.routedDevice',
+                      'output.routedDevice','setCommunicationDevice','removeOnCommunicationDeviceChangedListener'):
+            self.assertIn(check,route)
+        self.assertLess(voice.index('headset.confirm('),voice.index('capture.start()'))
+        self.assertIn('headset?.release()',voice)
+        self.assertIn('decode(following.opus, true)',voice)
+        self.assertIn('boolean fec', (audio/'NativeOpusBridge.java').read_text())
+        c = (app/'cpp/ridermesh_opus.c').read_text()
+        for check in ('OPUS_SET_INBAND_FEC(1)','OPUS_SET_PACKET_LOSS_PERC(10)','jboolean fec'):
+            self.assertIn(check,c)
+
+    def test_playout_controller(self):
+        import subprocess, sys
+        subprocess.run([sys.executable,str(ROOT/'tests/check_playout.py')],check=True)
 
     def test_native_tests_share_golden_vector_prefix(self):
         prefix = '524d4c3101000000fedcba987654321001020304'

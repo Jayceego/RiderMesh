@@ -21,6 +21,7 @@ data class Verification(val id: String, val name: String, val code: String, val 
 
 /** Immutable projection: the UI cannot mutate protocol, scheduler or transport state. */
 data class LabUiState(
+    val helmet: Boolean = false, val fieldTag: String = "Indoor", val timing: String = "",
     val foregroundActive: Boolean = false,
     val pointToPoint: Boolean = true,
     val rate: Int = 50,
@@ -104,6 +105,12 @@ class LabModel(app: Application) : AndroidViewModel(app) {
     val logLines get() = view.logLines
     val deviceName get() = view.deviceName
     val awareStatus get() = view.awareStatus
+
+    val helmet get() = view.helmet
+    val fieldTag get() = view.fieldTag
+    val timing get() = view.timing
+    fun changeHelmet(value: Boolean): Unit = act { this.changeHelmet(value) }
+    fun changeTag(value: String): Unit = act { this.changeTag(value) }
 
     val voiceBusy get() = view.voiceBusy
     val voice get() = view.voice
